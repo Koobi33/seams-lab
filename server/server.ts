@@ -1,4 +1,5 @@
 // seams-lab MCP server (MCP TS SDK v2). stdio by default, Streamable HTTP with --http [--port N].
+import { appendFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
@@ -9,6 +10,11 @@ import * as z from 'zod/v4';
 
 const ROOT = path.resolve(import.meta.dirname, '../sandbox');
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
+// Server-side events for the runner (bin/seams-lab.ts): it cannot see this process's stderr.
+const event = (line: string) => {
+    console.error(`[server] ${line}`);
+    if (process.env.SEAMS_EVENT_LOG) appendFileSync(process.env.SEAMS_EVENT_LOG, `${line}\n`);
+};
 
 // Trust boundary: tool input paths must stay inside ROOT.
 function resolveInside(p: string): string {
@@ -64,13 +70,13 @@ const buildServer = (): McpServer => {
             let done = 0;
             for (; done < seconds; done++) {
                 if (ctx.mcpReq.signal.aborted) {
-                    console.error(`[server] slow_task cancelled after ${done}s: ${String(ctx.mcpReq.signal.reason)}`);
+                    event(`slow_task cancelled after ${done}s`);
                     return text(`cancelled after ${done} of ${seconds} seconds`);
                 }
                 await ctx.mcpReq.log('info', `slow_task ${done + 1}/${seconds}`);
                 await new Promise(r => setTimeout(r, 1000));
             }
-            console.error(`[server] slow_task finished all ${seconds}s`);
+            event(`slow_task finished all ${seconds}s`);
             return text(`finished ${seconds} seconds of work`);
         }
     );

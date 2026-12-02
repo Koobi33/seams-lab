@@ -58,6 +58,12 @@ Node.js 22+.
 ```sh
 npm install
 
+# One scenario against one client, result as JSON
+npm run seams-lab -- run --client ai-sdk --scenario cancel
+#   clients:   ai-sdk, langchain, mcp-sdk
+#   scenarios: errors, cancel, hang, big, exit
+npm test
+
 # Vercel AI SDK client, no model needed
 npx tsx agent/seams-probe.ts errors      # also: big, parallel, exit, hang
 npx tsx agent/cancel-probe.ts

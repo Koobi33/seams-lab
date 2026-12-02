@@ -4,7 +4,9 @@
   "scripts": {
     "server": "tsx server/server.ts",
     "server:http": "tsx server/server.ts --http --port 3333",
-    "agent": "tsx agent/agent.ts"
+    "agent": "tsx agent/agent.ts",
+    "seams-lab": "tsx bin/seams-lab.ts",
+    "test": "tsx --test test/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
@@ -23,8 +25,12 @@
     "@modelcontextprotocol/server": "^2.4.0",
     "ai": "^6.0.338",
     "mcp-sdk-v1": "npm:@modelcontextprotocol/sdk@^1.32.2",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "@modelcontextprotocol/client": "^2.4.0"
   },
   "license": "MIT",
-  "private": true
+  "private": true,
+  "bin": {
+    "seams-lab": "bin/seams-lab.ts"
+  }
 }
