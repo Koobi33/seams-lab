@@ -38,6 +38,10 @@ Same MCP server, same scenario, default client settings unless noted.
 
 Empty cells: not run yet.
 
+## Related
+
+[mcp-tollgate](https://github.com/Koobi33/mcp-tollgate) is an MCP gateway that guards an agent against these failure classes in production: duplicate side effects, tool-call loops, changed tool definitions, plus human approval and a trace of every call.
+
 ## Layout
 
 - `server/server.ts`: MCP server on `@modelcontextprotocol/server` 2.x, stdio or Streamable HTTP (`--http --port N`). Tools for the scenarios: `fail` (throw, `isError`, bad input), `slow_task` (long call that honours cancellation), `big_output` (response of N MB), `weather_struct_only` and `invoice_status` (`structuredContent` only), `media`, `read_file`, `search_files`. `server/server-v1.ts`: the same on SDK v1 with stateful sessions.
