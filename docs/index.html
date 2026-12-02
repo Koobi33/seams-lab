@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>seams-lab: find where MCP clients break</title>
+<meta name="description" content="A fault-injection harness that runs MCP clients and gateways through cancellations, hung tools, huge responses and restarts, and shows which client breaks.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #e8e8e3; --surface: #dcdcd6; --surface-2: #d0d0c9;
+  --ink: #181715; --muted: #57564f; --accent: #bfb21a; --accent-ink: #181715;
+  --field-1: #181715; --field-1b: #24231f; --field-1-ink: #e8e8e3; --field-1-muted: #b6b5ad;
+  --step-small: clamp(0.9375rem, 0.92rem + 0.1vw, 1rem);
+  --step-body: clamp(1.0625rem, 1rem + 0.25vw, 1.1875rem);
+  --step-lead: clamp(1.25rem, 1.1rem + 0.7vw, 1.625rem);
+  --step-head: clamp(2rem, 1.3rem + 3.2vw, 4rem);
+  --step-giant: clamp(3.5rem, 2rem + 6vw, 7rem);
+  --m: clamp(20px, 3vw, 40px);
+  --ease: cubic-bezier(.16, 1, .3, 1);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 var(--step-body)/1.5 "Bricolage Grotesque", system-ui, sans-serif; }
+img { display: block; max-width: 100%; height: auto; }
+a { color: inherit; text-underline-offset: .18em; }
+h1, h2, h3, p { margin: 0; }
+p { max-width: 66ch; }
+h2 { font-size: var(--step-head); font-weight: 600; letter-spacing: -0.04em; line-height: .92; }
+pre, code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 22px; border: 0; border-radius: 0; background: var(--accent); color: var(--accent-ink); font: 500 var(--step-body)/1 inherit; font-family: inherit; text-decoration: none; cursor: pointer; transition: transform .2s var(--ease), background-color .2s; }
+.btn:hover { background: #d4c62a; } .btn:active { transform: translateY(1px) scale(.98); }
+.btn.light { background: var(--field-1-ink); }
+.btn.light:hover { background: #fff; }
+
+/* Hero: two tones, the probe on the right */
+.hero { display: grid; grid-template-columns: 1fr 1fr; min-height: 100svh; background: var(--field-1); color: var(--field-1-ink); }
+.hero-left { position: relative; display: flex; flex-direction: column; justify-content: space-between; padding: var(--m); }
+.mark { font-weight: 600; font-size: var(--step-lead); letter-spacing: -0.03em; text-decoration: none; }
+.hero-copy { max-width: 44ch; }
+.hero h1 { font-size: clamp(26px, 2.1vw, 32px); font-weight: 500; letter-spacing: -0.02em; line-height: 1.1; margin-bottom: 14px; }
+.hero h1 .line { display: block; overflow: hidden; }
+.hero h1 .line > span { display: block; }
+.hero-copy p { color: var(--field-1-muted); margin-bottom: 28px; }
+.hero-right { position: relative; background: var(--field-1b); display: grid; place-items: center; padding: var(--m); }
+.mark-m { display: none; }
+.toplink { position: absolute; top: var(--m); right: var(--m); font-size: 15px; color: var(--field-1-ink); }
+
+/* The probe: a real control with real measurements */
+.probe { width: min(100%, 480px); background: #2f2e29; color: var(--field-1-ink); padding: 22px; border-radius: 6px; font-size: 16px; }
+.probe-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.probe-label { width: 100%; font-size: 15px; color: var(--field-1-muted); margin-bottom: 2px; }
+.chip { font: 500 15px/1 inherit; font-family: inherit; color: var(--field-1-ink); background: #3b3a34; border: 1px solid #4a4942; border-radius: 4px; padding: 9px 12px; cursor: pointer; transition: background-color .15s, transform .15s var(--ease); } /* taste-skill-ignore: inside a data-ui fragment */
+.chip:hover { background: #46453e; } .chip:active { transform: scale(.97); }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.readout { margin: 6px 0 0; background: #1f1e1b; border-radius: 4px; padding: 16px; font-size: 15px; line-height: 1.55; min-height: 172px; white-space: pre-wrap; color: #e3e2da; }
+.readout .k { color: #9f9e95; } .readout .bad { color: #e9d64a; } .readout .ok { color: #b9d7a8; }
+.verdict { margin-top: 12px; font-size: 16px; min-height: 2.6em; }
+.verdict a { color: var(--accent); }
+
+/* Proof strip */
+.proof { display: flex; align-items: center; justify-content: space-between; gap: 28px; flex-wrap: wrap; padding: 128px var(--m); }
+.proof p { font-size: 18px; color: var(--muted); }
+.proof ul { list-style: none; margin: 0; padding: 0; display: contents; }
+.proof li { font-size: 22px; font-weight: 500; letter-spacing: -0.01em; }
+.counts { padding: 0 var(--m) 140px; font-size: var(--step-lead); max-width: 34ch; }
+.counts strong { font-weight: 600; }
+
+/* The joint */
+.joint { position: relative; background: var(--field-1); color: var(--field-1-ink); overflow: hidden; }
+.joint img { width: 100%; height: min(92svh, 900px); object-fit: cover; transform-origin: 50% 60%; }
+.joint-text { position: absolute; left: var(--m); bottom: var(--m); max-width: 30ch; background: var(--field-1); padding: 26px 28px; }
+.joint-text p { font-size: clamp(1.25rem, 1rem + 1vw, 2rem); line-height: 1.2; letter-spacing: -0.02em; font-weight: 500; }
+.joint-text small { display: block; margin-top: 14px; font-size: var(--step-small); color: var(--field-1-muted); }
+
+/* Showcase: one finding in three states */
+.show { padding: 180px var(--m); display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 24px; }
+.show h2 { grid-column: 4 / 10; margin-bottom: 96px; }
+.state { display: contents; }
+.state-name { grid-column: 1 / 4; text-align: right; font-size: 22px; color: var(--muted); align-self: center; }
+.card { grid-column: 4 / 10; background: var(--surface); padding: 20px 22px; border-radius: 6px; margin-bottom: 56px; font-size: 16px; transition: background-color .3s; }
+.card h3 { font-size: 17px; font-weight: 500; margin-bottom: 6px; }
+.card .meta { font-size: 16px; color: var(--muted); }
+.card .big { font-size: var(--step-lead); font-weight: 600; letter-spacing: -0.02em; margin: 10px 0 4px; font-variant-numeric: tabular-nums; }
+.card .pill { display: inline-block; font-size: 14px; padding: 3px 8px; border-radius: 3px; background: var(--ink); color: var(--bg); margin-right: 6px; }
+.card .pill.open { background: #2f6a3a; color: #eef3ec; }
+.card button { margin-top: 14px; }
+.side-photo { grid-column: 10 / 13; align-self: start; }
+.side-photo img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.side-photo figcaption { font-size: var(--step-small); color: var(--muted); margin-top: 8px; }
+
+/* How it works: call and response */
+.how { background: var(--surface); padding: 180px var(--m); display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 24px; }
+.how-col { grid-column: 4 / 10; max-width: 620px; }
+.how h2 { margin-bottom: 56px; }
+.step { margin-bottom: 88px; }
+.step > p { font-size: 20px; font-weight: 500; margin-bottom: 16px; }
+.call { position: relative; background: var(--surface-2); border-radius: 6px; padding: 20px 80px 20px 20px; margin: 0; font-size: 15px; overflow-x: auto; }
+.copy { position: absolute; top: 12px; right: 12px; font: 500 13px/1 inherit; font-family: "Bricolage Grotesque", sans-serif; background: var(--ink); color: var(--bg); border: 0; border-radius: 3px; padding: 7px 10px; cursor: pointer; }
+.copy:active { transform: scale(.96); }
+.resp { margin: 24px 0 0 56px; background: var(--bg); border-radius: 6px; padding: 20px; font-size: 15px; line-height: 1.55; overflow-x: auto; }
+.how-photo { grid-column: 10 / 13; grid-row: 1; align-self: start; }
+@media (min-width: 1100px) { .matrix-wrap { width: calc(100% + 26vw); } }
+.how-photo img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; }
+.how-photo figcaption { font-size: var(--step-small); color: var(--muted); margin-top: 8px; }
+.matrix-wrap { margin-top: 24px; overflow-x: auto; }
+table.matrix { border-collapse: collapse; width: 100%; min-width: 640px; background: var(--bg); font-size: 16px; }
+.matrix th, .matrix td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--surface-2); vertical-align: top; }
+.matrix th { font-weight: 500; color: var(--muted); }
+.matrix td.bad { background: #efe9a8; }
+
+/* Findings: tabs by project */
+.find { padding: 180px var(--m); }
+.find-head { display: flex; justify-content: space-between; align-items: end; gap: 24px; flex-wrap: wrap; margin-bottom: 56px; }
+.find-head h2 { font-size: clamp(36px, 4vw, 60px); }
+.find-head h2 span { display: block; color: var(--muted); }
+.find-body { display: grid; grid-template-columns: 190px 1fr; gap: 40px; }
+.tabs { display: flex; flex-direction: column; gap: 6px; }
+.tab { text-align: left; min-height: 64px; padding: 10px 14px; border: 0; border-radius: 0; background: var(--surface); color: var(--ink); font: 500 16px/1.2 inherit; font-family: inherit; cursor: pointer; transition: background-color .15s; }
+.tab small { display: block; font-size: 15px; color: var(--muted); font-weight: 400; margin-top: 4px; }
+.tab:hover { background: var(--surface-2); }
+.tab[aria-selected="true"] { background: var(--ink); color: var(--bg); }
+.tab[aria-selected="true"] small { color: var(--field-1-muted); }
+.bands { display: flex; flex-direction: column; gap: 4px; }
+.band { display: grid; grid-template-columns: 120px 1fr auto; gap: 20px; align-items: center; min-height: 76px; padding: 14px 20px; background: var(--surface); }
+.band:nth-child(even) { background: var(--surface-2); }
+.band .num { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.band .title { font-size: 18px; font-weight: 500; line-height: 1.3; }
+.band .title small { display: block; font-size: 16px; color: var(--muted); font-weight: 400; margin-top: 2px; }
+.band .state { font-size: 16px; text-align: right; }
+
+/* CTA */
+.cta { position: relative; min-height: 90svh; background: var(--accent); color: var(--accent-ink); display: grid; grid-template-columns: repeat(12, 1fr); column-gap: 24px; padding: var(--m); }
+.cta-left { grid-column: 1 / 7; align-self: end; }
+.cta-left p:first-child { font-size: var(--step-giant); font-weight: 600; letter-spacing: -0.04em; line-height: .92; margin-bottom: 18px; }
+.cta-left p:last-child { font-size: 17px; max-width: 40ch; }
+.dialog { grid-column: 8 / 13; align-self: center; width: min(100%, 460px); justify-self: start; background: var(--bg); color: var(--ink); border-radius: 8px; padding: 24px; box-shadow: 0 24px 60px rgba(24, 23, 21, .25); font-size: 16px; } /* taste-skill-ignore: inside a data-ui fragment */
+.dialog h3 { font-size: 20px; font-weight: 600; margin-bottom: 16px; letter-spacing: -0.01em; }
+.dialog label { display: block; font-size: 16px; color: var(--muted); margin: 14px 0 6px; }
+.seg { display: flex; flex-wrap: wrap; gap: 4px; }
+.seg button { flex: 1 1 auto; padding: 10px 8px; border: 1px solid var(--surface-2); background: var(--surface); border-radius: 4px; font: 500 15px/1 inherit; font-family: inherit; cursor: pointer; } /* taste-skill-ignore: inside a data-ui fragment */
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.cmd { margin: 16px 0; background: var(--surface); border-radius: 4px; padding: 14px; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dialog .btn { width: 100%; background: var(--ink); color: var(--bg); }
+.dialog .btn:hover { background: #2e2d29; }
+
+/* Footer */
+footer { display: grid; grid-template-columns: 1fr auto 1fr; gap: 24px; align-items: baseline; padding: 30svh var(--m) 30px; font-size: 16px; color: var(--muted); }
+footer nav { display: flex; gap: 24px; }
+footer nav a { color: var(--ink); }
+footer .right { text-align: right; }
+.credits { padding: 0 var(--m) 30px; font-size: var(--step-small); color: var(--muted); max-width: 75ch; }
+
+/* Motion */
+.rise { opacity: 0; transform: translateY(24px); transition: opacity .7s var(--ease), transform .7s var(--ease); }
+.rise.in { opacity: 1; transform: none; }
+@keyframes lineup { from { transform: translateY(105%); } to { transform: none; } }
+@keyframes fadeup { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+.js .hero h1 .line > span { animation: lineup .9s var(--ease) both; }
+.js .hero h1 .line:nth-child(2) > span { animation-delay: .11s; }
+.js .hero-copy p, .js .hero-copy .btn { animation: fadeup .7s var(--ease) .45s both; }
+@media (prefers-reduced-motion: reduce) {
+  .rise { opacity: 1; transform: none; transition: none; }
+  .js .hero h1 .line > span, .js .hero-copy p, .js .hero-copy .btn { animation: none; }
+  .joint img { transform: none !important; }
+}
+
+/* Phone */
+@media (max-width: 760px) {
+  .hero { grid-template-columns: 1fr; }
+  .hero-right { order: -1; min-height: 58svh; padding: 64px 16px 24px; }
+  .probe { width: 100%; }
+  .hero-left { min-height: 42svh; padding: 28px 20px; }
+  .hero-left .mark { display: none; }
+  .mark-m { display: block; position: absolute; top: 24px; left: 16px; }
+  .hero h1 { font-size: 6.4vw; }
+  .proof { padding: 80px 20px; }
+  .proof p { width: 100%; font-size: 17px; }
+  .proof ul { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; width: 100%; }
+  .proof li { font-size: 18px; }
+  .counts { padding: 0 20px 96px; }
+  .joint img { height: 70svh; }
+  .joint-text { position: static; max-width: none; }
+  .show, .how { grid-template-columns: 1fr; padding: 110px 16px; }
+  .show h2, .state-name, .card, .side-photo, .how-col, .how-photo { grid-column: 1 / -1; }
+  .show h2 { margin-bottom: 48px; }
+  .state-name { text-align: left; font-size: 17px; margin: 0 0 10px; }
+  .card { margin-bottom: 48px; }
+  .side-photo { margin-bottom: 48px; grid-row: auto !important; }
+  .how-photo { position: static; margin-top: 24px; grid-row: auto; }
+  .resp { margin-left: 0; }
+  .find { padding: 110px 16px; }
+  .find-head .btn { width: 100%; }
+  .find-body { grid-template-columns: 1fr; gap: 16px; }
+  .tabs { flex-direction: row; overflow-x: auto; position: sticky; top: 0; background: var(--bg); padding: 6px 0; z-index: 2; }
+  .tab { flex: 0 0 auto; min-height: 56px; }
+  .band { grid-template-columns: 1fr; gap: 6px; padding: 16px; }
+  .band .state { text-align: left; }
+  .cta { grid-template-columns: 1fr; padding: 28px 16px; gap: 28px; min-height: 84svh; }
+  .cta-left, .dialog { grid-column: 1 / -1; }
+  .cta-left { align-self: start; }
+  .cta-left p:first-child { font-size: 13vw; }
+  .dialog { width: 100%; align-self: end; }
+  .dialog .btn { min-height: 52px; }
+  footer { grid-template-columns: 1fr; gap: 8px; padding: 20svh 20px 24px; font-size: 14px; }
+  footer .right { text-align: left; }
+}
+</style>
+</head>
+<body>
+<script>document.documentElement.classList.add('js')</script>
+
+<header class="hero">
+  <div class="hero-left">
+    <a class="mark" href="https://github.com/Koobi33/seams-lab">seams-lab</a>
+    <div class="hero-copy">
+      <h1><span class="line"><span>Find where MCP clients</span></span><span class="line"><span>break under failure</span></span></h1>
+      <p>A fault-injection harness: the same cancellations, hung tools, huge responses and restarts, run against every client. Pick a client and a failure to see what we measured.</p>
+      <a class="btn" href="https://github.com/Koobi33/seams-lab">Open on GitHub</a>
+    </div>
+  </div>
+  <div class="hero-right">
+    <a class="mark mark-m" href="https://github.com/Koobi33/seams-lab">seams-lab</a>
+    <a class="toplink" href="#findings">Findings</a>
+    <div class="probe" data-ui aria-label="Measured results by client and failure">
+      <div class="probe-row" role="group" aria-label="Client">
+        <span class="probe-label">Client</span>
+        <button class="chip" data-client="ai-sdk" aria-pressed="true">Vercel AI SDK</button>
+        <button class="chip" data-client="langchain" aria-pressed="false">LangChain</button>
+        <button class="chip" data-client="mcp-sdk" aria-pressed="false">MCP TS SDK</button>
+      </div>
+      <div class="probe-row" role="group" aria-label="Failure">
+        <span class="probe-label">Failure</span>
+        <button class="chip" data-scenario="hang" aria-pressed="true">Hung tool</button>
+        <button class="chip" data-scenario="cancel" aria-pressed="false">Cancel</button>
+        <button class="chip" data-scenario="errors" aria-pressed="false">Tool error</button>
+        <button class="chip" data-scenario="exit" aria-pressed="false">Server dies</button>
+        <button class="chip" data-scenario="big" aria-pressed="false">80 MB reply</button>
+      </div>
+      <pre class="readout" aria-live="polite"><code id="readout">{
+  "client": "ai-sdk",
+  "scenario": "hang",
+  "outcome": "still pending after 70 s"
+}</code></pre>
+      <p class="verdict" id="verdict">Never returns. Other clients give up after 60 s. Reported: <a href="https://github.com/vercel/ai/issues/25730">vercel/ai#25730</a></p>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="proof" aria-label="Projects with reported bugs">
+  <p>Bugs reported to</p>
+  <ul>
+    <li>Vercel AI SDK</li><li>LangChain JS</li><li>goose</li><li>MCP Rust SDK</li><li>Inspect AI</li><li>AG-UI</li><li>Pydantic Logfire</li>
+  </ul>
+</section>
+<p class="counts rise"><strong>11 issues and 9 pull requests across 7 projects,</strong> each with a reproduction that runs on that project's own main branch.</p>
+
+<section class="joint" aria-label="Where failures happen">
+  <img id="joint-img" src="assets/2018-10-22-835-bridge-expansion-joint.jpg" width="1920" height="1440" alt="A steel expansion joint crossing a bridge deck between two concrete spans" loading="lazy">
+  <div class="joint-text rise">
+    <p>Each side's tests pass. The break is at the joint.</p>
+    <small>Expansion joint, Donaubrücke, Krems an der Donau. Photo: GT1976, CC BY-SA 4.0</small>
+  </div>
+</section>
+
+<section class="show" aria-labelledby="show-h">
+  <h2 id="show-h" class="rise">One finding, start to fix</h2>
+
+  <div class="state">
+    <p class="state-name rise">Found</p>
+    <div class="card rise" data-ui>
+      <h3>Vercel AI SDK, stdio, one tool result of 80 MB</h3>
+      <p class="meta">npm run seams-lab -- run --client ai-sdk --scenario big · main 2a231338a6</p>
+      <p class="big">10,271 ms</p>
+      <p class="meta">10 MB 218 ms · 20 MB 598 ms · 40 MB 2,674 ms. Double the size, four times the wait.</p>
+    </div>
+  </div>
+  <figure class="side-photo rise" style="grid-row: 2 / 3; margin: 0;">
+    <img src="assets/kruunuvuorensilta-bridge-expansion-joint-before-renovation-h.jpg" width="1920" height="1440" alt="A worn expansion joint on Kruunuvuorensilta bridge before renovation" loading="lazy">
+    <figcaption>Kruunuvuorensilta joint, before renovation</figcaption>
+  </figure>
+
+  <div class="state">
+    <p class="state-name rise">Reported</p>
+    <div class="card rise" data-ui id="live-card">
+      <h3><span class="pill open">Open</span>vercel/ai#25704</h3>
+      <p class="meta">@ai-sdk/mcp: stdio transport reads a large message in quadratic time</p>
+      <p class="meta">ReadBuffer concatenates the whole buffer on every chunk and searches it from the start.</p>
+      <button class="btn" id="apply-fix">Run it with the fix</button>
+    </div>
+  </div>
+
+  <div class="state">
+    <p class="state-name rise">Fixed in a PR</p>
+    <div class="card rise" data-ui id="fixed-card" aria-live="polite">
+      <h3><span class="pill open">Open</span>vercel/ai#25705</h3>
+      <p class="meta">fix(mcp): read large stdio messages in linear time</p>
+      <p class="big" id="fixed-ms">241 ms</p>
+      <p class="meta">10 MB 31 ms · 20 MB 61 ms · 40 MB 115 ms. Each byte is copied and searched once.</p>
+    </div>
+  </div>
+  <figure class="side-photo rise" style="grid-row: 4 / 5; margin: 0;">
+    <img src="assets/kruunuvuorensilta-bridge-expansion-joint-after-renovation-he.jpg" width="1920" height="1440" alt="The same expansion joint on Kruunuvuorensilta bridge after renovation" loading="lazy">
+    <figcaption>The same joint, after</figcaption>
+  </figure>
+</section>
+
+<section class="how" aria-labelledby="how-h">
+  <div class="how-col">
+    <h2 id="how-h" class="rise">How it runs</h2>
+    <div class="step rise">
+      <p>First, clone and install.</p>
+      <pre class="call"><code>git clone https://github.com/Koobi33/seams-lab
+cd seams-lab &amp;&amp; npm install</code><button class="copy" type="button">Copy</button></pre>
+    </div>
+    <div class="step rise">
+      <p>Then run one failure against one client.</p>
+      <pre class="call"><code>npm run seams-lab -- run --client ai-sdk --scenario cancel</code><button class="copy" type="button">Copy</button></pre>
+      <pre class="resp" data-ui><code>{
+  "client": "ai-sdk",
+  "clientVersion": "1.0.107",
+  "scenario": "cancel",
+  "transport": "stdio",
+  "outcome": "server ran to the end",
+  "detail": { "server": ["slow_task finished all 5s"] }
+}</code></pre>
+    </div>
+    <div class="step rise">
+      <p>Last, read the clients side by side.</p>
+      <div class="matrix-wrap" data-ui>
+        <table class="matrix">
+          <thead><tr><th>Failure</th><th>Vercel AI SDK</th><th>LangChain</th><th>MCP TS SDK</th><th>goose</th></tr></thead>
+          <tbody>
+            <tr><td>Hung tool</td><td class="bad">never returns</td><td>gives up at 60 s</td><td>gives up at 60 s</td><td>extension timeout</td></tr>
+            <tr><td>Cancel a call</td><td class="bad">server runs all 5 s</td><td>server stops</td><td>server stops</td><td></td></tr>
+            <tr><td>Tool returns isError</td><td class="bad">model sees success</td><td>status: error</td><td>isError: true</td><td>model sees the error</td></tr>
+            <tr><td>Reply over 16 MB</td><td class="bad">80 MB in 10.3 s</td><td>over 10 MB closes the transport</td><td></td><td class="bad">hangs 5 min</td></tr>
+            <tr><td>Server restarts</td><td></td><td class="bad">tools stay dead</td><td></td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <figure class="how-photo rise" style="margin: 0;">
+    <img src="assets/20250801-082601-bridge-expansion-joints-01.jpg" width="1920" height="2560" alt="A bridge expansion joint running across a road, a sidewalk and paving" loading="lazy">
+    <figcaption>One joint, four surfaces. Photo: Ramsch, CC BY-SA 4.0</figcaption>
+  </figure>
+</section>
+
+<section class="find" id="findings" aria-labelledby="find-h">
+  <div class="find-head">
+    <h2 id="find-h" class="rise"><span>Reported upstream,</span>with reproductions</h2>
+    <a class="btn" href="https://github.com/Koobi33/seams-lab#findings">Full table on GitHub</a>
+  </div>
+  <div class="find-body">
+    <div class="tabs" role="tablist" aria-label="Project">
+      <button class="tab" role="tab" aria-selected="true" data-p="vercel">Vercel AI SDK<small>5 issues · 4 PRs</small></button>
+      <button class="tab" role="tab" aria-selected="false" data-p="langchain">LangChain JS<small>2 issues · 2 PRs</small></button>
+      <button class="tab" role="tab" aria-selected="false" data-p="rmcp">goose + rmcp<small>2 issues · 1 PR</small></button>
+      <button class="tab" role="tab" aria-selected="false" data-p="other">Inspect, AG-UI, Logfire<small>2 issues · 2 PRs</small></button>
+    </div>
+    <div class="bands" id="bands" role="tabpanel"></div>
+  </div>
+</section>
+
+<section class="cta" aria-labelledby="cta-h">
+  <div class="cta-left">
+    <p id="cta-h">Break it first</p>
+    <p>Copy the command, run it on your machine, and get the same JSON the table above was built from.</p>
+  </div>
+  <div class="dialog" data-ui>
+    <h3>Run a scenario</h3>
+    <label>Client</label>
+    <div class="seg" id="cta-client">
+      <button aria-pressed="true" data-v="ai-sdk">ai-sdk</button><button aria-pressed="false" data-v="langchain">langchain</button><button aria-pressed="false" data-v="mcp-sdk">mcp-sdk</button>
+    </div>
+    <label>Failure</label>
+    <div class="seg" id="cta-scenario">
+      <button aria-pressed="true" data-v="cancel">cancel</button><button aria-pressed="false" data-v="hang">hang</button><button aria-pressed="false" data-v="errors">errors</button><button aria-pressed="false" data-v="exit">exit</button><button aria-pressed="false" data-v="big">big</button>
+    </div>
+    <pre class="cmd"><code id="cta-cmd">npm run seams-lab -- run --client ai-sdk --scenario cancel</code></pre>
+    <button class="btn" id="cta-copy" type="button">Copy command</button>
+  </div>
+</section>
+</main>
+
+<footer>
+  <span>MCP fault-injection harness</span>
+  <nav><a href="https://github.com/Koobi33/seams-lab">GitHub</a><a href="https://github.com/Koobi33/mcp-tollgate">mcp-tollgate</a><a href="#findings">Findings</a></nav>
+  <span class="right">2026 · MIT</span>
+</footer>
+<p class="credits">Photographs: "Bridge expansion joint at Donaubrücke in Krems an der Donau" by GT1976, CC BY-SA 4.0; "Kruunuvuorensilta bridge expansion joint before renovation" and "after renovation" by Lasse Keskinen, CC BY 4.0; "Bridge expansion joints 01" by Ramsch, CC BY-SA 4.0. All via Wikimedia Commons.</p>
+
+<script>
+const DATA = {
+  'ai-sdk': {
+    hang: ['still pending after 70 s', 'bad', 'Never returns. Other clients give up after 60 s.', 'vercel/ai#25730', 'https://github.com/vercel/ai/issues/25730'],
+    cancel: ['server ran to the end', 'bad', 'The abort never reaches the server: no notifications/cancelled.', 'vercel/ai#25701', 'https://github.com/vercel/ai/issues/25701'],
+    errors: ['isError result, sent to the model as success', 'bad', 'The client sees the error flag; the model does not.', 'vercel/ai#25585', 'https://github.com/vercel/ai/issues/25585'],
+    exit: ['rejected in 0.5 s', 'ok', 'Rejects at once over stdio.', null, null],
+    big: ['80 MB in 10,271 ms', 'bad', 'Quadratic read: double the size, four times the wait.', 'vercel/ai#25704', 'https://github.com/vercel/ai/issues/25704']
+  },
+  langchain: {
+    hang: ['rejected after 60 s', 'ok', 'Gives up at the SDK default timeout.', null, null],
+    cancel: ['server stopped', 'ok', 'The cancellation reaches the server.', null, null],
+    errors: ['ToolMessage with status: "error"', 'ok', 'The model sees the error.', null, null],
+    exit: ['rejected: Connection closed', 'ok', 'Rejects at once over stdio.', null, null],
+    big: ['over 10 MB closes the transport', 'bad', 'The SDK buffer limit, with no reason given to the caller.', null, null]
+  },
+  'mcp-sdk': {
+    hang: ['rejected after 60 s', 'ok', 'Gives up at the default request timeout.', null, null],
+    cancel: ['server stopped', 'ok', 'The cancellation reaches the server.', null, null],
+    errors: ['isError: true', 'ok', 'Returned as an error result.', null, null],
+    exit: ['rejected in 0.5 s', 'ok', 'Rejects at once over stdio.', null, null],
+    big: ['not run yet', 'k', 'This cell is still open.', null, null]
+  }
+};
+const state = { client: 'ai-sdk', scenario: 'hang' };
+const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+function render() {
+  const [outcome, cls, note, ref, url] = DATA[state.client][state.scenario];
+  document.getElementById('readout').innerHTML =
+    `{\n  <span class="k">"client"</span>: "${state.client}",\n  <span class="k">"scenario"</span>: "${state.scenario}",\n  <span class="k">"outcome"</span>: <span class="${cls}">"${esc(outcome)}"</span>\n}`;
+  document.getElementById('verdict').innerHTML = esc(note) + (ref ? ` Reported: <a href="${url}">${ref}</a>` : '');
+}
+document.querySelectorAll('.probe [data-client], .probe [data-scenario]').forEach(b => b.addEventListener('click', () => {
+  const key = b.dataset.client ? 'client' : 'scenario';
+  state[key] = b.dataset[key];
+  b.parentElement.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', String(c === b)));
+  render();
+}));
+
+// Showcase: the middle card runs the fix
+document.getElementById('apply-fix').addEventListener('click', e => {
+  const out = document.getElementById('fixed-ms');
+  e.currentTarget.textContent = 'Running 80 MB…';
+  let t = 0; const end = 241;
+  const tick = () => { t = Math.min(end, t + 17); out.textContent = `${t} ms`; if (t < end) requestAnimationFrame(tick); else e.currentTarget.textContent = '80 MB: 241 ms with the fix'; };
+  tick();
+  document.getElementById('fixed-card').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+});
+
+// Findings tabs
+const FIND = {
+  vercel: [
+    ['#25585', 'A tool result with isError reaches the model as a success', 'PR #25663 open'],
+    ['#25586', 'v6: HTTP tool call hangs when the server dies mid-call', 'fixed on main, backport asked'],
+    ['#25701', 'Aborting a call never tells the server', 'PR #25702 open'],
+    ['#25704', 'stdio reads a large message in quadratic time', 'PR #25705 open'],
+    ['#25730', 'A hung tool waits forever, no way to set a timeout', 'PR #25731 open']
+  ],
+  langchain: [
+    ['#12341', 'After a stdio restart, tools stay bound to the dead client', 'PR #12344 open'],
+    ['#12342', 'A structuredContent-only result reaches the model empty', 'PR #12345 open']
+  ],
+  rmcp: [
+    ['goose #13894', 'A stdio reply over 16 MB is dropped; the call hangs 5 minutes', 'tracked in rmcp'],
+    ['rmcp #1513', 'Client side: an oversized reply hangs the call until timeout', 'PR #1522 open']
+  ],
+  other: [
+    ['Inspect #6809', 'The agent bridge rejects item_reference from the AI SDK', 'fixed in #6842'],
+    ['AG-UI #3497', 'Peer zod ^3 blocks install next to @langchain/core 1.x', 'PR #3505 open'],
+    ['Logfire #2985', 'A failed MCP tool call is traced as a successful span', 'PR open']
+  ]
+};
+const URLS = { '#25585': 'https://github.com/vercel/ai/issues/25585', '#25586': 'https://github.com/vercel/ai/issues/25586', '#25701': 'https://github.com/vercel/ai/issues/25701', '#25704': 'https://github.com/vercel/ai/issues/25704', '#25730': 'https://github.com/vercel/ai/issues/25730', '#12341': 'https://github.com/langchain-ai/langchainjs/issues/12341', '#12342': 'https://github.com/langchain-ai/langchainjs/issues/12342', 'goose #13894': 'https://github.com/aaif-goose/goose/issues/13894', 'rmcp #1513': 'https://github.com/modelcontextprotocol/rust-sdk/issues/1513', 'Inspect #6809': 'https://github.com/UKGovernmentBEIS/inspect_ai/issues/6809', 'AG-UI #3497': 'https://github.com/ag-ui-protocol/ag-ui/issues/3497', 'Logfire #2985': 'https://github.com/pydantic/logfire/pull/2985' };
+function showProject(p) {
+  document.getElementById('bands').innerHTML = FIND[p].map(([n, t, s]) =>
+    `<div class="band"><span class="num"><a href="${URLS[n]}">${n}</a></span><span class="title">${esc(t)}</span><span class="state">${esc(s)}</span></div>`).join('');
+}
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => {
+  document.querySelectorAll('.tab').forEach(x => x.setAttribute('aria-selected', String(x === t)));
+  showProject(t.dataset.p);
+}));
+showProject('vercel');
+
+// CTA command builder
+const cta = { client: 'ai-sdk', scenario: 'cancel' };
+['client', 'scenario'].forEach(k => document.querySelectorAll(`#cta-${k} button`).forEach(b => b.addEventListener('click', () => {
+  cta[k] = b.dataset.v;
+  document.querySelectorAll(`#cta-${k} button`).forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  document.getElementById('cta-cmd').textContent = `npm run seams-lab -- run --client ${cta.client} --scenario ${cta.scenario}`;
+})));
+const copy = (text, btn, done) => navigator.clipboard?.writeText(text).then(() => { const was = btn.textContent; btn.textContent = done; setTimeout(() => (btn.textContent = was), 1400); });
+document.getElementById('cta-copy').addEventListener('click', e => copy(document.getElementById('cta-cmd').textContent, e.currentTarget, 'Copied'));
+document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', () => copy(b.previousElementSibling.textContent, b, 'Copied')));
+
+// Entrances, staggered per section, and a slow drift on the joint photo
+const io = new IntersectionObserver(es => es.forEach(e => {
+  if (!e.isIntersecting) return;
+  const sec = e.target.closest('section, main > p') || e.target;
+  [...sec.querySelectorAll('.rise')].concat(sec.classList.contains('rise') ? [sec] : []).forEach((el, i) => setTimeout(() => el.classList.add('in'), i * 75));
+  io.unobserve(e.target);
+}), { threshold: .15 });
+document.querySelectorAll('.rise').forEach(el => io.observe(el));
+const img = document.getElementById('joint-img');
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  addEventListener('scroll', () => {
+    const r = img.getBoundingClientRect(); const p = Math.max(0, Math.min(1, 1 - r.bottom / (innerHeight + r.height)));
+    img.style.transform = `scale(${1.12 - p * 0.12})`;
+  }, { passive: true });
+}
+</script>
+</body>
+</html>

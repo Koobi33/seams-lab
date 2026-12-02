@@ -4,6 +4,8 @@ A fault-injection harness for MCP clients and gateways. It runs the same failure
 
 The bugs it finds live at the seams between projects, where each side's own tests pass: an MCP SDK, an agent framework's adapter, a gateway, an eval harness, a model provider.
 
+**[Pick a client and a failure on the site →](https://koobi33.github.io/seams-lab/)** · 11 issues and 9 pull requests across 7 projects, listed below.
+
 ## Findings
 
 Reported upstream. Status as of 2026-12-02.
