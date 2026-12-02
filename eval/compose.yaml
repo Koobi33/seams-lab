@@ -1,0 +1,6 @@
+services:
+  default:
+    build:
+      context: ..
+      dockerfile: eval/Dockerfile
+    init: true

@@ -1,0 +1,1 @@
+{"name":"agui-probe","private":true,"type":"module","dependencies":{"@ag-ui/client":"^1.0.5","@ag-ui/core":"^1.0.5","@ag-ui/langchain":"^0.0.4","@langchain/core":"^1.5.1","@langchain/openai":"^1.8.5","rxjs":"^7.8.2","tsx":"^4.23.15","zod":"^4.6.7"}}

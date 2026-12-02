@@ -1,0 +1,18 @@
+# agentgateway in front of seams-lab MCP servers: stdio (st), Streamable HTTP v2 sessionless (ht), v1 stateful with sessions (v1).
+binds:
+- port: 3400
+  listeners:
+  - routes:
+    - backends:
+      - mcp:
+          targets:
+          - name: st
+            stdio:
+              cmd: npx
+              args: ["tsx", "server/server.ts"]
+          - name: ht
+            mcp:
+              host: http://127.0.0.1:3401/mcp
+          - name: v1
+            mcp:
+              host: http://127.0.0.1:3402/mcp

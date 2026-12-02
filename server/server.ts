@@ -1,0 +1,160 @@
+// seams-lab MCP server (MCP TS SDK v2). stdio by default, Streamable HTTP with --http [--port N].
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { serve } from '@hono/node-server';
+import type { CallToolResult } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import * as z from 'zod/v4';
+
+const ROOT = path.resolve(import.meta.dirname, '../sandbox');
+const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
+
+// Trust boundary: tool input paths must stay inside ROOT.
+function resolveInside(p: string): string {
+    const full = path.resolve(ROOT, p);
+    if (full !== ROOT && !full.startsWith(ROOT + path.sep)) throw new Error(`path escapes sandbox: ${p}`);
+    return full;
+}
+
+async function listFiles(dir: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) out.push(...(await listFiles(full)));
+        else out.push(full);
+    }
+    return out;
+}
+
+const buildServer = (): McpServer => {
+    const server = new McpServer({ name: 'seams-lab', version: '0.1.0' }, { capabilities: { tools: {}, logging: {} } });
+
+    server.registerTool(
+        'read_file',
+        { description: 'Read a text file from the sandbox by relative path', inputSchema: z.object({ path: z.string() }) },
+        async ({ path: p }) => text(await readFile(resolveInside(p), 'utf8'))
+    );
+
+    server.registerTool(
+        'search_files',
+        {
+            description: 'Case-insensitive search for a substring in all sandbox files; returns file:line: text',
+            inputSchema: z.object({ query: z.string().min(1) })
+        },
+        async ({ query }) => {
+            const q = query.toLowerCase();
+            const hits: string[] = [];
+            for (const f of await listFiles(ROOT)) {
+                (await readFile(f, 'utf8')).split('\n').forEach((line, i) => {
+                    if (line.toLowerCase().includes(q)) hits.push(`${path.relative(ROOT, f)}:${i + 1}: ${line}`);
+                });
+            }
+            return text(hits.length ? hits.join('\n') : 'no matches');
+        }
+    );
+
+    server.registerTool(
+        'slow_task',
+        {
+            description: 'Simulated long job: works for the given number of seconds, stops early if cancelled',
+            inputSchema: z.object({ seconds: z.number().int().min(1).max(120) })
+        },
+        async ({ seconds }, ctx) => {
+            let done = 0;
+            for (; done < seconds; done++) {
+                if (ctx.mcpReq.signal.aborted) {
+                    console.error(`[server] slow_task cancelled after ${done}s: ${String(ctx.mcpReq.signal.reason)}`);
+                    return text(`cancelled after ${done} of ${seconds} seconds`);
+                }
+                await ctx.mcpReq.log('info', `slow_task ${done + 1}/${seconds}`);
+                await new Promise(r => setTimeout(r, 1000));
+            }
+            console.error(`[server] slow_task finished all ${seconds}s`);
+            return text(`finished ${seconds} seconds of work`);
+        }
+    );
+
+    // Probe tools for seams scenarios (agent/seams-probe.ts).
+    server.registerTool(
+        'big_output',
+        { description: 'Return a text result of the given size in bytes', inputSchema: z.object({ bytes: z.number().int().min(1) }) },
+        async ({ bytes }) => text('x'.repeat(bytes))
+    );
+    server.registerTool(
+        'fail',
+        { description: 'Fail on purpose: throw, return isError, or exit the server process', inputSchema: z.object({ mode: z.enum(['throw', 'isError', 'exit', 'hang']) }) },
+        async ({ mode }) => {
+            if (mode === 'throw') throw new Error('boom from fail tool');
+            if (mode === 'exit') setTimeout(() => process.exit(3), 500);
+            if (mode === 'exit' || mode === 'hang') return new Promise<CallToolResult>(() => {});
+            return { content: [{ type: 'text', text: 'tool reported failure' }], isError: true };
+        }
+    );
+
+    // Structured output and rich content (agent/langchain-content-probe.ts).
+    server.registerTool(
+        'weather',
+        {
+            description: 'Structured weather for a city',
+            inputSchema: z.object({ city: z.string() }),
+            outputSchema: z.object({ city: z.string(), tempC: z.number(), sunny: z.boolean() })
+        },
+        async ({ city }) => {
+            const data = { city, tempC: 21.5, sunny: true };
+            return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+        }
+    );
+    server.registerTool(
+        'weather_struct_only',
+        {
+            description: 'Structured weather, structuredContent only',
+            inputSchema: z.object({ city: z.string() }),
+            outputSchema: z.object({ city: z.string(), tempC: z.number() })
+        },
+        async ({ city }) => ({ content: [], structuredContent: { city, tempC: 7 } })
+    );
+    server.registerTool(
+        'invoice_status',
+        {
+            description: 'Payment status of an invoice, structuredContent only',
+            inputSchema: z.object({ invoice: z.string() }),
+            outputSchema: z.object({ invoice: z.string(), paid: z.boolean(), amountDueUsd: z.number() })
+        },
+        async ({ invoice }) => ({ content: [], structuredContent: { invoice, paid: false, amountDueUsd: 4800 } })
+    );
+    server.registerTool(
+        'invoice_status_text',
+        {
+            description: 'Payment status of an invoice, text and structuredContent',
+            inputSchema: z.object({ invoice: z.string() }),
+            outputSchema: z.object({ invoice: z.string(), paid: z.boolean(), amountDueUsd: z.number() })
+        },
+        async ({ invoice }) => {
+            const data = { invoice, paid: false, amountDueUsd: 4800 };
+            return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+        }
+    );
+    server.registerTool('media', { description: 'Image, resource link and text', inputSchema: z.object({}) }, async () => ({
+        content: [
+            { type: 'text', text: 'here is the chart' },
+            { type: 'image', data: Buffer.from('fakepng').toString('base64'), mimeType: 'image/png' },
+            { type: 'resource_link', uri: 'file:///sandbox/docs/faq.md', name: 'faq.md', mimeType: 'text/markdown' }
+        ]
+    }));
+
+    return server;
+};
+
+const args = process.argv.slice(2);
+if (args.includes('--http')) {
+    const port = Number(args[args.indexOf('--port') + 1]) || 3333;
+    const handler = createMcpHandler(buildServer);
+    // Local only: bound to 127.0.0.1, no host/origin middleware.
+    serve({ fetch: req => (new URL(req.url).pathname === '/mcp' ? handler.fetch(req) : new Response('not found', { status: 404 })), port, hostname: '127.0.0.1' }, () =>
+        console.error(`[server] listening on http://127.0.0.1:${port}/mcp`)
+    );
+} else {
+    void serveStdio(buildServer);
+    console.error('[server] serving over stdio');
+}
