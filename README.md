@@ -63,7 +63,7 @@ npm install
 
 # One scenario against one client, result as JSON
 npm run seams-lab -- run --client ai-sdk --scenario cancel
-#   clients:   ai-sdk, langchain, mcp-sdk, mastra, rmcp (Rust: cargo build --release --manifest-path adapters/rmcp-driver/Cargo.toml), pydantic-ai, openai-agents (Python: python3 -m venv .venv-py && .venv-py/bin/pip install "pydantic-ai-slim[mcp]" openai-agents)
+#   clients:   ai-sdk, langchain, mcp-sdk, mastra, goose (plays the model for goose run; SEAMS_GOOSE=path), rmcp (Rust: cargo build --release --manifest-path adapters/rmcp-driver/Cargo.toml), pydantic-ai, openai-agents (Python: python3 -m venv .venv-py && .venv-py/bin/pip install "pydantic-ai-slim[mcp]" openai-agents)
 #   scenarios: errors, cancel, hang, big, exit, restart, parallel, long
 # every client x every scenario, JSON lines out, diff against the previous run
 npm run seams-lab -- matrix --out results.jsonl --prev previous.jsonl

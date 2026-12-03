@@ -1,6 +1,7 @@
 // The runner returns one JSON result per client and scenario, with the outcomes the lab has measured.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { existsSync } from 'node:fs';
 import { runMatrix, runScenario } from '../bin/seams-lab.ts';
 
 for (const client of ['ai-sdk', 'langchain', 'mcp-sdk', 'mastra']) {
@@ -57,4 +58,10 @@ test('rmcp (Rust driver): errors arrive as an isError result', async () => {
     const r = await runScenario('rmcp', 'errors', 30_000);
     assert.match(r.clientVersion, /^\d+\.\d+\.\d+/);
     assert.equal(r.outcome, 'isError result');
+});
+
+const gooseBin = process.env.SEAMS_GOOSE ?? new URL('../../aaif-goose__goose/target/release/goose', import.meta.url).pathname;
+test('goose (fake model): a stdio server exit leaves the extension dead', { skip: !existsSync(gooseBin) && 'goose binary not built' }, async () => {
+    const r = await runScenario('goose', 'restart', 40_000);
+    assert.match(r.outcome, /^stays dead/);
 });

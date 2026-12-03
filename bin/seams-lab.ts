@@ -12,6 +12,8 @@ export type Client = {
     version: string;
     call(name: string, args: Record<string, unknown>, options?: CallOptions): Promise<unknown>;
     close(): Promise<void>;
+    // Scenarios this client has no way to drive (e.g. goose has no per-call cancel).
+    unsupported?: string[];
 };
 export type Result = {
     client: string;
@@ -99,6 +101,13 @@ const pyDriver = (name: string) => (env: Record<string, string>) =>
 
 export const CLIENTS: Record<string, (env: Record<string, string>) => Promise<Client>> = {
     // Build once: cargo build --release --manifest-path adapters/rmcp-driver/Cargo.toml
+    // goose plays against a fake OpenAI-compatible model (adapters/goose.ts). SEAMS_GOOSE overrides the binary.
+    goose: async env => {
+        const { gooseClient } = await import('../adapters/goose.ts');
+        const sibling = path.resolve(ROOT, '../aaif-goose__goose/target/release/goose');
+        const bin = process.env.SEAMS_GOOSE ?? (existsSync(sibling) ? sibling : 'goose');
+        return { ...(await gooseClient(bin, [SERVER.command, ...SERVER.args], env)), unsupported: ['cancel'] };
+    },
     rmcp: env => driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify([SERVER.command, ...SERVER.args])], env),
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
@@ -180,6 +189,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     const client = await make({ SEAMS_EVENT_LOG: eventLog });
     const base = { client: clientName, clientVersion: client.version, scenario, transport: 'stdio' as const };
     try {
+        if (client.unsupported?.includes(scenario)) return { ...base, outcome: 'unsupported', durationMs: 0, detail: null };
         if (scenario === 'errors') {
             const r = await settle(client.call('fail', { mode: 'isError' }), capMs);
             const outcome = r.state === 'rejected' ? 'thrown error' : r.state === 'pending' ? 'pending' : errorShape(r.value);
