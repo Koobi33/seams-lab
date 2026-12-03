@@ -37,7 +37,7 @@ Same MCP server, same scenario, default client settings unless noted.
 | stdio server restarts | | tools stay dead: "Not connected" (#12341) | | extension stays dead: "Transport closed" until a new session | |
 | Response over 16 MB on stdio | 80 MB in 10.3 s, quadratic (#25704) | over 10 MB closes the transport (SDK limit) | | hangs 5 min (#13894) | |
 | 50 parallel calls | correct | correct | | | correct |
-| HTTP session lost (server restart, 404) | session cleared, `onSessionExpired` fires; later calls get 400 until a new client is created (by design) | | | starts a new session, calls work | |
+| HTTP session lost (server restart, 404) | session cleared, `onSessionExpired` fires; later calls get 400 until a new client is created (by design) | every call fails "Session not found" (SDK v2, typescript-sdk#3056) | | starts a new session, calls work | |
 
 Empty cells: not run yet.
 
