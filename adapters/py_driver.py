@@ -24,7 +24,10 @@ async def open_pydantic_ai():
     from fastmcp.client.transports import StdioTransport
     from pydantic_ai.mcp import MCPToolset
 
-    toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True))
+    if isinstance(server_cmd, dict):
+        toolset = MCPToolset(server_cmd["url"])
+    else:
+        toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True))
     await toolset.__aenter__()
 
     async def call(name, args):
@@ -34,11 +37,14 @@ async def open_pydantic_ai():
 
 
 async def open_openai_agents():
-    from agents.mcp import MCPServerStdio, MCPUtil
+    from agents.mcp import MCPServerStdio, MCPServerStreamableHttp, MCPUtil
     from agents.run_context import RunContextWrapper
     from agents.tool_context import ToolContext
 
-    server = MCPServerStdio({"command": server_cmd[0], "args": server_cmd[1:], "env": env}, name="lab")
+    if isinstance(server_cmd, dict):
+        server = MCPServerStreamableHttp({"url": server_cmd["url"]}, name="lab")
+    else:
+        server = MCPServerStdio({"command": server_cmd[0], "args": server_cmd[1:], "env": env}, name="lab")
     await server.connect()
     tools = {t.name: t for t in await MCPUtil.get_function_tools(server, convert_schemas_to_strict=False, run_context=RunContextWrapper(None), agent=None)}
 

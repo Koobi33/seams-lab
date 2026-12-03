@@ -65,3 +65,14 @@ test('goose (fake model): a stdio server exit leaves the extension dead', { skip
     const r = await runScenario('goose', 'restart', 40_000);
     assert.match(r.outcome, /^stays dead/);
 });
+
+test('session: the raw MCP TS SDK client stays dead after the server drops the session', async () => {
+    const r = await runScenario('mcp-sdk', 'session', 20_000);
+    assert.equal(r.transport, 'http');
+    assert.match(r.outcome, /^stays dead/);
+});
+
+test('session: Mastra starts a new session', async () => {
+    const r = await runScenario('mastra', 'session', 20_000);
+    assert.equal(r.outcome, 'new session');
+});

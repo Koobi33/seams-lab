@@ -19,7 +19,7 @@ export type Result = {
     client: string;
     clientVersion: string;
     scenario: string;
-    transport: 'stdio';
+    transport: 'stdio' | 'http';
     outcome: string;
     durationMs: number;
     detail: unknown;
@@ -96,27 +96,34 @@ async function driverClient(command: string, args: string[], env: Record<string,
 }
 
 const PY = existsSync(path.join(ROOT, '.venv-py/bin/python')) ? path.join(ROOT, '.venv-py/bin/python') : 'python3';
-const pyDriver = (name: string) => (env: Record<string, string>) =>
-    driverClient(PY, [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify([SERVER.command, ...SERVER.args])], env);
+const pyDriver = (name: string) => (env: Record<string, string>, target?: Target) =>
+    driverClient(PY, [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env);
 
-export const CLIENTS: Record<string, (env: Record<string, string>) => Promise<Client>> = {
+// A factory gets the env for the stdio server and, for HTTP scenarios, the server URL instead.
+export type Target = { url?: string };
+export const CLIENTS: Record<string, (env: Record<string, string>, target?: Target) => Promise<Client>> = {
     // Build once: cargo build --release --manifest-path adapters/rmcp-driver/Cargo.toml
     // goose plays against a fake OpenAI-compatible model (adapters/goose.ts). SEAMS_GOOSE overrides the binary.
-    goose: async env => {
+    goose: async (env, target) => {
         const { gooseClient } = await import('../adapters/goose.ts');
         const sibling = path.resolve(ROOT, '../aaif-goose__goose/target/release/goose');
         const bin = process.env.SEAMS_GOOSE ?? (existsSync(sibling) ? sibling : 'goose');
-        return { ...(await gooseClient(bin, [SERVER.command, ...SERVER.args], env)), unsupported: ['cancel'] };
+        const ext = target?.url ? ['--with-streamable-http-extension', target.url] : undefined;
+        return { ...(await gooseClient(bin, [SERVER.command, ...SERVER.args], env, ext)), unsupported: ['cancel'] };
     },
-    rmcp: env => driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify([SERVER.command, ...SERVER.args])], env),
+    rmcp: async (env, target) => {
+        // The driver is built with the stdio transport only.
+        if (target?.url) return { version: 'n/a', call: async () => null, close: async () => {}, unsupported: ['session'] };
+        return driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify([SERVER.command, ...SERVER.args])], env);
+    },
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
-    'ai-sdk': async env => {
+    'ai-sdk': async (env, target) => {
         const { createMCPClient } = await import('@ai-sdk/mcp');
         const stdio = await import('@ai-sdk/mcp/mcp-stdio');
         // 1.x only exports the Experimental_ name.
         const StdioMCPTransport = (stdio as Record<string, unknown>).StdioMCPTransport as typeof stdio.Experimental_StdioMCPTransport ?? stdio.Experimental_StdioMCPTransport;
-        const mcp = await createMCPClient({ transport: new StdioMCPTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }) });
+        const mcp = await createMCPClient({ transport: target?.url ? { type: 'http', url: target.url } : new StdioMCPTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }) });
         const tools = await mcp.tools();
         return {
             version: versionOf('@ai-sdk/mcp'),
@@ -124,9 +131,10 @@ export const CLIENTS: Record<string, (env: Record<string, string>) => Promise<Cl
             close: () => mcp.close()
         };
     },
-    langchain: async env => {
+    langchain: async (env, target) => {
         const { MultiServerMCPClient } = await import('@langchain/mcp-adapters');
-        const client = new MultiServerMCPClient({ mcpServers: { lab: { transport: 'stdio', ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' } } });
+        const lab = target?.url ? { transport: 'http' as const, url: target.url } : { transport: 'stdio' as const, ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' as const };
+        const client = new MultiServerMCPClient({ mcpServers: { lab } });
         const tools = Object.fromEntries((await client.getTools()).map(t => [t.name.replace(/^lab__?/, ''), t]));
         return {
             version: versionOf('@langchain/mcp-adapters'),
@@ -135,9 +143,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>) => Promise<Cl
             close: () => client.close()
         };
     },
-    mastra: async env => {
+    mastra: async (env, target) => {
         const { MCPClient } = await import('@mastra/mcp');
-        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...SERVER, env: { ...process.env, ...env } as Record<string, string> } } });
+        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> } } });
         const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
         return {
             version: versionOf('@mastra/mcp'),
@@ -145,11 +153,14 @@ export const CLIENTS: Record<string, (env: Record<string, string>) => Promise<Cl
             close: () => mcp.disconnect()
         };
     },
-    'mcp-sdk': async env => {
+    'mcp-sdk': async (env, target) => {
         const { Client: McpClient } = await import('@modelcontextprotocol/client');
         const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
         const client = new McpClient({ name: 'seams-lab', version: '0.1.0' });
-        await client.connect(new StdioClientTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }));
+        if (target?.url) {
+            const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
+            await client.connect(new StreamableHTTPClientTransport(new URL(target.url)));
+        } else await client.connect(new StdioClientTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }));
         return {
             version: versionOf('@modelcontextprotocol/client'),
             call: (name, args, options) => client.callTool({ name, arguments: args }, { signal: options?.signal }),
@@ -182,9 +193,41 @@ type Settled = Awaited<ReturnType<typeof settle>>;
 // One short label for any settled call: "rejected: <message>", "pending", or the tool-error shape of a result.
 const describe = (r: Settled) => (r.state === 'rejected' ? `rejected: ${r.error.slice(0, 80)}` : r.state === 'pending' ? 'pending' : errorShape(r.value));
 
+// Scenario "session": a Streamable HTTP server that keeps sessions restarts between calls, so the old
+// session id gets 404. The spec says the client must then start a new session.
+async function runSession(clientName: string, make: (env: Record<string, string>, target?: Target) => Promise<Client>, capMs: number): Promise<Result> {
+    const { spawn } = await import('node:child_process');
+    const port = 41000 + (process.pid % 2000);
+    const start = () =>
+        new Promise<import('node:child_process').ChildProcess>((resolve, reject) => {
+            const p = spawn(path.join(ROOT, 'node_modules/.bin/tsx'), [path.join(ROOT, 'server/server-v1.ts'), '--port', String(port)], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+            p.stderr!.on('data', d => String(d).includes('listening') && resolve(p));
+            p.on('exit', code => reject(new Error(`session server exited with code ${code}`)));
+        });
+    const stop = (p: import('node:child_process').ChildProcess) => new Promise(r => (p.once('exit', r), process.kill(-p.pid!, 'SIGKILL')));
+    let server = await start();
+    const client = await make({}, { url: `http://127.0.0.1:${port}/mcp` });
+    const base = { client: clientName, clientVersion: client.version, scenario: 'session', transport: 'http' as const };
+    try {
+        if (client.unsupported?.includes('session')) return { ...base, outcome: 'unsupported', durationMs: 0, detail: null };
+        const before = await settle(client.call('echo', { text: 'before' }), Math.min(capMs, 20_000));
+        await stop(server);
+        server = await start();
+        const after = [];
+        for (let i = 0; i < 2; i++) after.push(await settle(client.call('echo', { text: `after-${i}` }), Math.min(capMs, 20_000)));
+        const ok = after.filter(r => r.state === 'resolved' && errorShape(r.value) === 'success').length;
+        const outcome = describe(before) !== 'success' ? `broken before restart: ${describe(before)}` : ok === after.length ? 'new session' : ok > 0 ? 'new session on a later call' : `stays dead: ${describe(after[0])}`;
+        return { ...base, outcome, durationMs: after.reduce((a, r) => a + r.durationMs, 0), detail: { before, after } };
+    } finally {
+        await client.close().catch(() => {});
+        await stop(server).catch(() => {});
+    }
+}
+
 export async function runScenario(clientName: string, scenario: string, capMs = 75_000): Promise<Result> {
     const make = CLIENTS[clientName];
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
+    if (scenario === 'session') return runSession(clientName, make, capMs);
     const eventLog = path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
     const client = await make({ SEAMS_EVENT_LOG: eventLog });
     const base = { client: clientName, clientVersion: client.version, scenario, transport: 'stdio' as const };
@@ -249,7 +292,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     }
 }
 
-export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long'];
+export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session'];
 // Names used in the hunt rotation (config/hunt.txt in the ops repo).
 export const ALIASES: Record<string, string> = { timeout: 'hang', crash: 'exit' };
 
