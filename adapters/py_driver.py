@@ -139,8 +139,27 @@ async def open_adk():
     return md.version("google-adk"), call, close
 
 
+async def open_crewai():
+    from crewai.mcp import MCPClient
+    from crewai.mcp.transports.http import HTTPTransport
+    from crewai.mcp.transports.stdio import StdioTransport
+
+    if isinstance(server_cmd, dict):
+        transport = HTTPTransport(url=server_cmd["url"])
+    else:
+        transport = StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env)
+    client = MCPClient(transport)
+    await client.connect()
+
+    async def call(name, args):
+        result = await client.call_tool_result(name, args)
+        return {"content": result.content, "isError": result.is_error}
+
+    return md.version("crewai"), call, client.disconnect
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 

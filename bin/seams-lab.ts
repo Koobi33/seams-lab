@@ -97,8 +97,10 @@ async function driverClient(command: string, args: string[], env: Record<string,
 
 // SEAMS_PY points the Python driver at another environment (e.g. a client built from source).
 const PY = process.env.SEAMS_PY ?? (existsSync(path.join(ROOT, '.venv-py/bin/python')) ? path.join(ROOT, '.venv-py/bin/python') : 'python3');
+// CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), so it gets its own venv when present.
+const pyFor = (name: string) => (name === 'crewai' && existsSync(path.join(ROOT, '.venv-crew/bin/python')) ? path.join(ROOT, '.venv-crew/bin/python') : PY);
 const pyDriver = (name: string) => (env: Record<string, string>, target?: Target) =>
-    driverClient(PY, [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env);
+    driverClient(pyFor(name), [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env);
 
 // A factory gets the env for the stdio server and, for HTTP scenarios, the server URL instead.
 export type Target = { url?: string };
@@ -119,6 +121,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     },
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
+    crewai: pyDriver('crewai'),
     // Google ADK: the driver plays the model for an LlmAgent with an McpToolset; no per-call cancel.
     adk: async (env, target) => ({ ...(await pyDriver('adk')(env, target)), unsupported: ['cancel'] }),
     'ai-sdk': async (env, target) => {

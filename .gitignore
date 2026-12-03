@@ -6,3 +6,4 @@ target/
 .taste-skill/
 .venv-py/
 adapters/rmcp-driver/target/
+.venv-crew/
