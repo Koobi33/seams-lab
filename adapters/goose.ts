@@ -9,11 +9,15 @@ import path from 'node:path';
 
 type Pending = { id: string; name: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: Error) => void };
 
-export async function gooseClient(goose: string, serverCmd: string[], env: Record<string, string>) {
+// extension: goose CLI flags for the extension; defaults to the stdio server command.
+export async function gooseClient(goose: string, serverCmd: string[], env: Record<string, string>, extension?: string[]) {
     const queue: Pending[] = [];
     const inFlight = new Map<string, Pending>();
     let waiting: ServerResponse | null = null;
     let waitingStream = false;
+    let toolNames: string[] = [];
+    // goose prefixes tools with the extension name ("lab" for stdio, derived from the URL for HTTP).
+    const wireName = (name: string) => toolNames.find(t => t.endsWith(`__${name}`)) ?? `lab__${name}`;
     let closing = false;
     let nextId = 1;
 
@@ -39,7 +43,7 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
             const calls = queue.splice(0);
             for (const c of calls) inFlight.set(c.id, c);
             waiting = null;
-            reply(res, waitingStream, { role: 'assistant', content: null, tool_calls: calls.map(c => ({ id: c.id, type: 'function', function: { name: `lab__${c.name}`, arguments: JSON.stringify(c.args) } })) });
+            reply(res, waitingStream, { role: 'assistant', content: null, tool_calls: calls.map(c => ({ id: c.id, type: 'function', function: { name: wireName(c.name), arguments: JSON.stringify(c.args) } })) });
         } else if (closing) {
             waiting = null;
             reply(res, waitingStream, { role: 'assistant', content: 'done' });
@@ -54,8 +58,9 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
             res.writeHead(200, { 'content-type': 'application/json' });
             return res.end(JSON.stringify({ data: [{ id: 'fake', object: 'model' }] }));
         }
-        const json = JSON.parse(body || '{}') as { stream?: boolean; tools?: unknown[]; messages?: { role: string; tool_call_id?: string; content?: unknown }[] };
+        const json = JSON.parse(body || '{}') as { stream?: boolean; tools?: { function?: { name?: string } }[]; messages?: { role: string; tool_call_id?: string; content?: unknown }[] };
         // Side requests without tools (session title and the like) get a plain answer right away.
+        if (json.tools?.length) toolNames = json.tools.map(t => t.function?.name ?? '');
         if (!json.tools?.length) return reply(res, json.stream === true, { role: 'assistant', content: 'seams-lab' });
         for (const m of json.messages ?? []) {
             if (m.role !== 'tool' || !m.tool_call_id || !inFlight.has(m.tool_call_id)) continue;
@@ -74,7 +79,7 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
     const port = (http.address() as { port: number }).port;
 
     const root = mkdtempSync(path.join(tmpdir(), 'seams-goose-'));
-    const proc = spawn(goose, ['run', '--no-session', '--no-profile', '--max-turns', '10000', '--with-extension', `lab:${serverCmd.join(' ')}`, '-t', 'Run the tools you are asked to.'], {
+    const proc = spawn(goose, ['run', '--no-session', '--no-profile', '--max-turns', '10000', ...(extension ?? ['--with-extension', `lab:${serverCmd.join(' ')}`]), '-t', 'Run the tools you are asked to.'], {
         env: {
             ...process.env,
             ...env,
