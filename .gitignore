@@ -9,3 +9,4 @@ adapters/rmcp-driver/target/
 .venv-crew/
 .venv-smol/
 .venv-sk/
+.venv-litellm/

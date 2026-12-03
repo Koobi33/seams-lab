@@ -120,6 +120,14 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const ext = target?.url ? ['--with-streamable-http-extension', target.url] : undefined;
         return { ...(await gooseClient(bin, [SERVER.command, ...SERVER.args], env, ext)), unsupported: ['cancel'] };
     },
+    // LiteLLM proxy as an MCP gateway in front of the stdio server (adapters/litellm.ts). Stdio scenarios only.
+    litellm: async (env, target) => {
+        if (target?.url) return { version: 'n/a', call: async () => null, close: async () => {}, unsupported: ['session'] };
+        const { litellmClient } = await import('../adapters/litellm.ts');
+        const { execFileSync } = await import('node:child_process');
+        const version = execFileSync(path.join(ROOT, '.venv-litellm/bin/python'), ['-c', 'import importlib.metadata as m; print(m.version("litellm"))']).toString().trim();
+        return litellmClient(ROOT, [SERVER.command, ...SERVER.args], env, version);
+    },
     rmcp: async (env, target) => {
         // The driver is built with the stdio transport only.
         if (target?.url) return { version: 'n/a', call: async () => null, close: async () => {}, unsupported: ['session'] };

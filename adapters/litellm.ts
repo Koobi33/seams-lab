@@ -1,0 +1,57 @@
+// LiteLLM proxy as an MCP gateway: the seams-lab stdio server sits behind it, and the MCP TS SDK client
+// talks to the gateway over Streamable HTTP. A fresh proxy per run, so a crash in one scenario doesn't
+// leak into the next. Needs .venv-litellm (uv venv --python 3.12 .venv-litellm && uv pip install "litellm[proxy]").
+import { spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const KEY = 'sk-seams-lab';
+
+const freePort = () =>
+    new Promise<number>(resolve => {
+        const srv = createServer();
+        srv.listen(0, '127.0.0.1', () => {
+            const port = (srv.address() as { port: number }).port;
+            srv.close(() => resolve(port));
+        });
+    });
+
+export async function litellmClient(root: string, serverCmd: string[], env: Record<string, string>, version: string) {
+    const port = await freePort();
+    const dir = mkdtempSync(path.join(tmpdir(), 'seams-litellm-'));
+    const config = path.join(dir, 'config.yaml');
+    const serverEnv = Object.entries(env)
+        .map(([k, v]) => `      ${k}: ${JSON.stringify(v)}`)
+        .join('\n');
+    writeFileSync(
+        config,
+        `model_list: []\nmcp_servers:\n  lab:\n    transport: stdio\n    command: ${JSON.stringify(serverCmd[0])}\n    args: ${JSON.stringify(serverCmd.slice(1))}\n${serverEnv ? `    env:\n${serverEnv}\n` : ''}general_settings:\n  master_key: ${KEY}\n`
+    );
+    const proxy = spawn(path.join(root, '.venv-litellm/bin/litellm'), ['--config', config, '--port', String(port)], {
+        env: { ...process.env, LITELLM_ENABLE_MCP_STDIO: 'true' },
+        stdio: 'ignore',
+        detached: true
+    });
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 120; i++) {
+        const ok = await fetch(`${base}/health/liveliness`).then(r => r.ok, () => false);
+        if (ok) break;
+        await new Promise(r => setTimeout(r, 500));
+    }
+    const { Client: McpClient, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
+    const client = new McpClient({ name: 'seams-lab', version: '0.1.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/`), { requestInit: { headers: { 'x-litellm-api-key': `Bearer ${KEY}` } } }));
+    return {
+        version,
+        call: (name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal }) =>
+            client.callTool({ name: `lab-${name}`, arguments: args }, { signal: options?.signal }),
+        close: async () => {
+            await client.close().catch(() => {});
+            try {
+                process.kill(-proxy.pid!, 'SIGKILL');
+            } catch {}
+        }
+    };
+}
