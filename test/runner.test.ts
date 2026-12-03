@@ -1,7 +1,7 @@
 // The runner returns one JSON result per client and scenario, with the outcomes the lab has measured.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runScenario } from '../bin/seams-lab.ts';
+import { runMatrix, runScenario } from '../bin/seams-lab.ts';
 
 for (const client of ['ai-sdk', 'langchain', 'mcp-sdk']) {
     test(`${client}: errors reports the tool error`, async () => {
@@ -21,4 +21,23 @@ test('mcp-sdk: exit rejects the pending call', async () => {
 test('unknown client and scenario are rejected', async () => {
     await assert.rejects(runScenario('nope', 'errors'), /unknown client/);
     await assert.rejects(runScenario('mcp-sdk', 'nope', 5_000), /unknown scenario/);
+});
+
+test('mcp-sdk: parallel answers are not mixed up', async () => {
+    const r = await runScenario('mcp-sdk', 'parallel', 15_000);
+    assert.equal(r.outcome, 'correct');
+});
+
+test('mcp-sdk: restart reports a dead client (the raw SDK does not reconnect)', async () => {
+    const r = await runScenario('mcp-sdk', 'restart', 15_000);
+    assert.match(r.outcome, /^stays dead/);
+});
+
+test('matrix reports changed, added and failed cells against a previous run', async () => {
+    const prev = [{ client: 'mcp-sdk', scenario: 'errors', outcome: 'success', clientVersion: '0', transport: 'stdio' as const, durationMs: 0, detail: null }];
+    const m = await runMatrix(['mcp-sdk', 'nope'], ['errors'], prev, 15_000);
+    assert.equal(m.changed.length, 1);
+    assert.equal(m.changed[0].cell, 'mcp-sdk|errors');
+    assert.deepEqual(m.added.map(a => a.cell), ['nope|errors']);
+    assert.equal(m.failed[0].cell, 'nope|errors');
 });

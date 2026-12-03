@@ -81,6 +81,31 @@ const buildServer = (): McpServer => {
         }
     );
 
+    // Scenario "long": a healthy job that outlives a fixed client timeout but reports progress every second.
+    // A client should keep it alive (resetTimeoutOnProgress) or let the caller set the timeout.
+    server.registerTool(
+        'slow_progress',
+        {
+            description: 'Long job that sends progress notifications every second; finishes after the given number of seconds',
+            inputSchema: z.object({ seconds: z.number().int().min(1).max(600) })
+        },
+        async ({ seconds }, ctx) => {
+            const token = ctx.mcpReq._meta?.progressToken;
+            for (let done = 0; done < seconds; done++) {
+                if (ctx.mcpReq.signal.aborted) {
+                    event(`slow_progress cancelled after ${done}s (progress token: ${token ?? 'none'})`);
+                    return text(`cancelled after ${done} of ${seconds} seconds`);
+                }
+                if (token !== undefined) {
+                    await ctx.mcpReq.notify({ method: 'notifications/progress', params: { progressToken: token, progress: done, total: seconds } });
+                }
+                await new Promise(r => setTimeout(r, 1000));
+            }
+            event(`slow_progress finished all ${seconds}s (progress token: ${token ?? 'none'})`);
+            return text(`finished ${seconds} seconds of work`);
+        }
+    );
+
     // Probe tools for seams scenarios (agent/seams-probe.ts).
     server.registerTool(
         'big_output',

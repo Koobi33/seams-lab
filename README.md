@@ -64,7 +64,9 @@ npm install
 # One scenario against one client, result as JSON
 npm run seams-lab -- run --client ai-sdk --scenario cancel
 #   clients:   ai-sdk, langchain, mcp-sdk
-#   scenarios: errors, cancel, hang, big, exit
+#   scenarios: errors, cancel, hang, big, exit, restart, parallel, long
+# every client x every scenario, JSON lines out, diff against the previous run
+npm run seams-lab -- matrix --out results.jsonl --prev previous.jsonl
 npm test
 
 # Vercel AI SDK client, no model needed

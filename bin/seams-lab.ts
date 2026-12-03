@@ -1,6 +1,7 @@
 #!/usr/bin/env -S npx tsx
 // Run one failure scenario against one MCP client and print the result as JSON.
-// Usage: seams-lab run --client <ai-sdk|langchain|mcp-sdk> --scenario <errors|cancel|hang|big|exit> [--cap-ms N]
+// Usage: seams-lab run --client <name> --scenario <name> [--cap-ms N]
+//        seams-lab matrix [--clients a,b] [--scenarios x,y] [--out results.jsonl] [--prev previous.jsonl]
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -133,10 +134,61 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const r = await settle(client.call('fail', { mode: 'exit' }), Math.min(capMs, 15_000));
             return { ...base, outcome: r.state === 'rejected' ? 'rejected' : r.state, durationMs: r.durationMs, detail: r };
         }
-        throw new Error(`unknown scenario: ${scenario} (errors, cancel, hang, big, exit)`);
+        if (scenario === 'restart') {
+            // The stdio server exits mid-call; do later calls on the same client work again?
+            await settle(client.call('fail', { mode: 'exit' }), Math.min(capMs, 15_000));
+            await new Promise(res => setTimeout(res, 1000));
+            const next = [];
+            for (let i = 0; i < 2; i++) next.push(await settle(client.call('weather', { city: `after-${i}` }), Math.min(capMs, 15_000)));
+            const ok = next.filter(r => r.state === 'resolved' && errorShape(r.value) === 'success').length;
+            const outcome = ok === next.length ? 'recovers' : ok > 0 ? 'recovers on a later call' : `stays dead: ${next[0].state === 'rejected' ? next[0].error.slice(0, 80) : next[0].state}`;
+            return { ...base, outcome, durationMs: next.reduce((a, r) => a + r.durationMs, 0), detail: next };
+        }
+        if (scenario === 'parallel') {
+            const n = 50;
+            const t0 = Date.now();
+            const rs = await Promise.all(Array.from({ length: n }, (_, i) => settle(client.call('weather', { city: `city-${i}` }), capMs)));
+            const mixed = rs.filter((r, i) => r.state === 'resolved' && !JSON.stringify(r.value).includes(`city-${i}"`)).length;
+            const failed = rs.filter(r => r.state !== 'resolved').length;
+            const outcome = failed ? `${failed} of ${n} failed` : mixed ? `${mixed} of ${n} answers mixed up` : 'correct';
+            return { ...base, outcome, durationMs: Date.now() - t0, detail: { failed, mixed, firstError: rs.find(r => r.state === 'rejected') } };
+        }
+        if (scenario === 'long') {
+            // A healthy 70 s job that reports progress every second: past the common 60 s default timeout.
+            const seconds = 70;
+            const r = await settle(client.call('slow_progress', { seconds }), Math.max(capMs, (seconds + 15) * 1000));
+            const outcome = r.state === 'resolved' && JSON.stringify(r.value).includes('finished') ? 'completes' : r.state === 'pending' ? 'pending' : `killed after ${Math.round(r.durationMs / 1000)} s`;
+            return { ...base, outcome, durationMs: r.durationMs, detail: r };
+        }
+        throw new Error(`unknown scenario: ${scenario} (${SCENARIOS.join(', ')})`);
     } finally {
         await client.close().catch(() => {});
     }
+}
+
+export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long'];
+// Names used in the hunt rotation (config/hunt.txt in the ops repo).
+export const ALIASES: Record<string, string> = { timeout: 'hang', crash: 'exit' };
+
+type Row = Result | { client: string; scenario: string; outcome: 'runner error'; error: string };
+const key = (r: { client: string; scenario: string }) => `${r.client}|${r.scenario}`;
+
+// Run every client against every scenario; compare with a previous run and report what changed or failed.
+export async function runMatrix(clients: string[], scenarios: string[], prev: Row[] = [], capMs = 75_000) {
+    const rows: Row[] = [];
+    for (const client of clients)
+        for (const scenario of scenarios) {
+            try {
+                rows.push(await runScenario(client, scenario, capMs));
+            } catch (error) {
+                rows.push({ client, scenario, outcome: 'runner error', error: error instanceof Error ? error.message : String(error) });
+            }
+        }
+    const before = new Map(prev.map(r => [key(r), r.outcome]));
+    const changed = rows.filter(r => before.has(key(r)) && before.get(key(r)) !== r.outcome).map(r => ({ cell: key(r), from: before.get(key(r)), to: r.outcome }));
+    const added = rows.filter(r => !before.has(key(r))).map(r => ({ cell: key(r), outcome: r.outcome }));
+    const failed = rows.filter(r => r.outcome === 'runner error').map(r => ({ cell: key(r), error: (r as { error: string }).error }));
+    return { rows, changed, added, failed };
 }
 
 const flag = (name: string) => {
@@ -146,13 +198,26 @@ const flag = (name: string) => {
 
 if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
     const [command] = process.argv.slice(2);
+    const capMs = Number(flag('cap-ms') ?? 75_000);
+    if (command === 'matrix') {
+        const { writeFileSync } = await import('node:fs');
+        const clients = flag('clients')?.split(',') ?? Object.keys(CLIENTS);
+        const scenarios = (flag('scenarios')?.split(',') ?? SCENARIOS).map(s => ALIASES[s] ?? s);
+        const prevFile = flag('prev');
+        const prev = prevFile && existsSync(prevFile) ? readFileSync(prevFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+        const { rows, changed, added, failed } = await runMatrix(clients, scenarios, prev, capMs);
+        const out = flag('out');
+        if (out) writeFileSync(out, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+        console.log(JSON.stringify({ cells: rows.length, changed, added, failed, ...(out ? {} : { rows }) }, null, 2));
+        process.exit(0);
+    }
     const client = flag('client');
     const scenario = flag('scenario');
     if (command !== 'run' || !client || !scenario) {
-        console.error('Usage: seams-lab run --client <ai-sdk|langchain|mcp-sdk> --scenario <errors|cancel|hang|big|exit> [--cap-ms N]');
+        console.error(`Usage: seams-lab run --client <${Object.keys(CLIENTS).join('|')}> --scenario <${SCENARIOS.join('|')}> [--cap-ms N]\n       seams-lab matrix [--clients a,b] [--scenarios x,y] [--out file.jsonl] [--prev file.jsonl]`);
         process.exit(2);
     }
-    const result = await runScenario(client, scenario, Number(flag('cap-ms') ?? 75_000));
+    const result = await runScenario(client, ALIASES[scenario] ?? scenario, capMs);
     console.log(JSON.stringify(result, null, 2));
     process.exit(0);
 }
