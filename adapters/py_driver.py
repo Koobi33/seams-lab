@@ -60,8 +60,87 @@ async def open_openai_agents():
     return md.version("openai-agents"), call, server.cleanup
 
 
+async def open_adk():
+    # ADK runs tools inside an agent, so the driver plays the model: a scripted BaseLlm answers each
+    # request with the calls the runner asked for and reads the function responses from the next one.
+    from google.adk.agents import LlmAgent
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_response import LlmResponse
+    from google.adk.runners import InMemoryRunner
+    from google.adk.tools.mcp_tool import McpToolset, StdioConnectionParams, StreamableHTTPConnectionParams
+    from google.genai import types
+    from mcp import StdioServerParameters
+
+    queue: asyncio.Queue = asyncio.Queue()
+    waiting: dict = {}
+
+    class ScriptedLlm(BaseLlm):
+        model: str = "scripted"
+
+        async def generate_content_async(self, llm_request, stream=False):
+            for content in llm_request.contents[-1:]:
+                for part in content.parts or []:
+                    fr = part.function_response
+                    if fr and fr.id in waiting:
+                        waiting.pop(fr.id).set_result(fr.response)
+            item = await queue.get()
+            if item is None:
+                yield LlmResponse(content=types.Content(role="model", parts=[types.Part(text="done")]))
+                return
+            batch = [item]
+            while not queue.empty():
+                nxt = queue.get_nowait()
+                if nxt is None:
+                    queue.put_nowait(None)
+                    break
+                batch.append(nxt)
+            parts = [types.Part(function_call=types.FunctionCall(id=i, name=n, args=a)) for i, n, a in batch]
+            yield LlmResponse(content=types.Content(role="model", parts=parts))
+
+    if isinstance(server_cmd, dict):
+        params = StreamableHTTPConnectionParams(url=server_cmd["url"])
+    else:
+        params = StdioConnectionParams(server_params=StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env))
+    toolset = McpToolset(connection_params=params)
+    agent = LlmAgent(name="lab", model=ScriptedLlm(), tools=[toolset])
+    runner = InMemoryRunner(agent=agent, app_name="seams")
+    session = await runner.session_service.create_session(app_name="seams", user_id="u")
+
+    async def drive():
+        msg = types.Content(role="user", parts=[types.Part(text="Run the tools you are asked to.")])
+        async for _ in runner.run_async(user_id="u", session_id=session.id, new_message=msg):
+            pass
+
+    run_task = asyncio.create_task(drive())
+    next_id = iter(range(1, 10**9))
+
+    async def call(name, args):
+        call_id = f"call_{next(next_id)}"
+        fut = asyncio.get_running_loop().create_future()
+        waiting[call_id] = fut
+        await queue.put((call_id, name, args))
+        done, _ = await asyncio.wait({fut, run_task}, return_when=asyncio.FIRST_COMPLETED)
+        if fut in done:
+            result = fut.result()
+            # ADK hands a failed call to the model as {"error": ...}.
+            if isinstance(result, dict) and set(result) == {"error"}:
+                return {"status": "error", "text": str(result["error"])}
+            return result
+        raise RuntimeError(f"agent run ended: {run_task.exception()!r}")
+
+    async def close():
+        await queue.put(None)
+        try:
+            await asyncio.wait_for(run_task, 10)
+        except BaseException:
+            pass
+        await toolset.close()
+
+    return md.version("google-adk"), call, close
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 

@@ -95,7 +95,8 @@ async function driverClient(command: string, args: string[], env: Record<string,
     };
 }
 
-const PY = existsSync(path.join(ROOT, '.venv-py/bin/python')) ? path.join(ROOT, '.venv-py/bin/python') : 'python3';
+// SEAMS_PY points the Python driver at another environment (e.g. a client built from source).
+const PY = process.env.SEAMS_PY ?? (existsSync(path.join(ROOT, '.venv-py/bin/python')) ? path.join(ROOT, '.venv-py/bin/python') : 'python3');
 const pyDriver = (name: string) => (env: Record<string, string>, target?: Target) =>
     driverClient(PY, [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env);
 
@@ -118,6 +119,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     },
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
+    // Google ADK: the driver plays the model for an LlmAgent with an McpToolset; no per-call cancel.
+    adk: async (env, target) => ({ ...(await pyDriver('adk')(env, target)), unsupported: ['cancel'] }),
     'ai-sdk': async (env, target) => {
         const { createMCPClient } = await import('@ai-sdk/mcp');
         const stdio = await import('@ai-sdk/mcp/mcp-stdio');
