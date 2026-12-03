@@ -34,7 +34,7 @@ Same MCP server, same scenario, default client settings unless noted.
 | Cancel a tool call | server not told, runs all 5 s (#25701) | server stops (`cancelled after 3s`) | | | cancellation reaches the upstream |
 | Hung tool | never returns (70 s+, #25730) | rejects after 60 s | rejects after 60 s (v1 and v2) | rejects at the extension timeout | |
 | stdio server exits mid-call | rejects ("Connection closed") | rejects ("Connection closed") | | rejects at once ("Transport closed") | |
-| stdio server restarts | | tools stay dead: "Not connected" (#12341) | | | |
+| stdio server restarts | | tools stay dead: "Not connected" (#12341) | | extension stays dead: "Transport closed" until a new session | |
 | Response over 16 MB on stdio | 80 MB in 10.3 s, quadratic (#25704) | over 10 MB closes the transport (SDK limit) | | hangs 5 min (#13894) | |
 | 50 parallel calls | correct | correct | | | correct |
 | HTTP session lost (server restart, 404) | session cleared, `onSessionExpired` fires; later calls get 400 until a new client is created (by design) | | | | |
