@@ -67,6 +67,16 @@ export const CLIENTS: Record<string, (env: Record<string, string>) => Promise<Cl
             close: () => client.close()
         };
     },
+    mastra: async env => {
+        const { MCPClient } = await import('@mastra/mcp');
+        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...SERVER, env: { ...process.env, ...env } as Record<string, string> } } });
+        const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
+        return {
+            version: versionOf('@mastra/mcp'),
+            call: (name, args, options) => tools[name].execute(args, { abortSignal: options?.signal }),
+            close: () => mcp.disconnect()
+        };
+    },
     'mcp-sdk': async env => {
         const { Client: McpClient } = await import('@modelcontextprotocol/client');
         const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');

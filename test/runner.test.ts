@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runMatrix, runScenario } from '../bin/seams-lab.ts';
 
-for (const client of ['ai-sdk', 'langchain', 'mcp-sdk']) {
+for (const client of ['ai-sdk', 'langchain', 'mcp-sdk', 'mastra']) {
     test(`${client}: errors reports the tool error`, async () => {
         const r = await runScenario(client, 'errors', 15_000);
         assert.equal(r.client, client);
