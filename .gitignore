@@ -7,3 +7,4 @@ target/
 .venv-py/
 adapters/rmcp-driver/target/
 .venv-crew/
+.venv-smol/

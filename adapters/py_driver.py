@@ -180,8 +180,29 @@ async def open_llamaindex():
     return md.version("llama-index-tools-mcp"), call, close
 
 
+async def open_smolagents():
+    # smolagents' MCPClient is synchronous: mcpadapt runs the MCP session on its own thread.
+    from mcp import StdioServerParameters
+    from smolagents import MCPClient
+
+    if isinstance(server_cmd, dict):
+        params = {"url": server_cmd["url"], "transport": "streamable-http"}
+    else:
+        params = StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env)
+    client = MCPClient(params, structured_output=False)
+    tools = {t.name: t for t in client.get_tools()}
+
+    async def call(name, args):
+        return {"text": str(await asyncio.to_thread(lambda: tools[name](**args)))}
+
+    async def close():
+        await asyncio.to_thread(client.disconnect)
+
+    return md.version("smolagents"), call, close
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 
