@@ -98,6 +98,8 @@ const pyDriver = (name: string) => (env: Record<string, string>) =>
     driverClient(PY, [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify([SERVER.command, ...SERVER.args])], env);
 
 export const CLIENTS: Record<string, (env: Record<string, string>) => Promise<Client>> = {
+    // Build once: cargo build --release --manifest-path adapters/rmcp-driver/Cargo.toml
+    rmcp: env => driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify([SERVER.command, ...SERVER.args])], env),
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
     'ai-sdk': async env => {

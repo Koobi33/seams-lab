@@ -52,3 +52,9 @@ test('openai-agents (Python driver): parallel answers are not mixed up', async (
     const r = await runScenario('openai-agents', 'parallel', 30_000);
     assert.equal(r.outcome, 'correct');
 });
+
+test('rmcp (Rust driver): errors arrive as an isError result', async () => {
+    const r = await runScenario('rmcp', 'errors', 30_000);
+    assert.match(r.clientVersion, /^\d+\.\d+\.\d+/);
+    assert.equal(r.outcome, 'isError result');
+});
