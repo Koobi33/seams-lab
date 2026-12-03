@@ -129,6 +129,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     'openai-agents': pyDriver('openai-agents'),
     crewai: pyDriver('crewai'),
     llamaindex: pyDriver('llamaindex'),
+    agno: pyDriver('agno'),
     // smolagents' MCPClient is synchronous; a call can't be cancelled from outside.
     smolagents: async (env, target) => ({ ...(await pyDriver('smolagents')(env, target)), unsupported: ['cancel'] }),
     // Google ADK: the driver plays the model for an LlmAgent with an McpToolset; no per-call cancel.

@@ -201,8 +201,28 @@ async def open_smolagents():
     return md.version("smolagents"), call, close
 
 
+async def open_agno():
+    from agno.tools.mcp import MCPTools
+
+    if isinstance(server_cmd, dict):
+        tools = MCPTools(url=server_cmd["url"], transport="streamable-http")
+    else:
+        tools = MCPTools(command=" ".join(server_cmd), env=env)
+    await tools.connect()
+
+    async def call(name, args):
+        result = await tools.functions[name].entrypoint(**args)
+        text = str(getattr(result, "content", result))
+        # Agno hands a failed call to the model as text with this prefix.
+        if text.startswith("Error from MCP tool") or (text.startswith("MCP tool '") and "' failed: " in text):
+            return {"status": "error", "text": text}
+        return {"text": text}
+
+    return md.version("agno"), call, tools.close
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 
