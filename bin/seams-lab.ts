@@ -130,6 +130,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     crewai: pyDriver('crewai'),
     llamaindex: pyDriver('llamaindex'),
     agno: pyDriver('agno'),
+    haystack: pyDriver('haystack'),
     'semantic-kernel': pyDriver('semantic-kernel'),
     // smolagents' MCPClient is synchronous; a call can't be cancelled from outside.
     smolagents: async (env, target) => ({ ...(await pyDriver('smolagents')(env, target)), unsupported: ['cancel'] }),

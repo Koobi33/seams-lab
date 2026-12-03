@@ -237,8 +237,30 @@ async def open_semantic_kernel():
     return md.version("semantic-kernel"), call, plugin.close
 
 
+async def open_haystack():
+    from haystack_integrations.tools.mcp import MCPToolset, StdioServerInfo, StreamableHttpServerInfo
+
+    if isinstance(server_cmd, dict):
+        info = StreamableHttpServerInfo(url=server_cmd["url"])
+    else:
+        info = StdioServerInfo(command=server_cmd[0], args=server_cmd[1:], env=env)
+    toolset = await asyncio.to_thread(MCPToolset, info, eager_connect=True)
+    tools = {t.name: t for t in toolset}
+
+    async def call(name, args):
+        tool = tools[name]
+        if hasattr(tool, "ainvoke"):
+            return {"text": str(await tool.ainvoke(**args))}
+        return {"text": str(await asyncio.to_thread(lambda: tool.invoke(**args)))}
+
+    async def close():
+        await asyncio.to_thread(toolset.close)
+
+    return md.version("mcp-haystack"), call, close
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 
