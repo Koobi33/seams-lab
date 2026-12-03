@@ -122,6 +122,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
     crewai: pyDriver('crewai'),
+    llamaindex: pyDriver('llamaindex'),
     // Google ADK: the driver plays the model for an LlmAgent with an McpToolset; no per-call cancel.
     adk: async (env, target) => ({ ...(await pyDriver('adk')(env, target)), unsupported: ['cancel'] }),
     'ai-sdk': async (env, target) => {

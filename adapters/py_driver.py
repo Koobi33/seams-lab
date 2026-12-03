@@ -158,8 +158,30 @@ async def open_crewai():
     return md.version("crewai"), call, client.disconnect
 
 
+async def open_llamaindex():
+    # BasicMCPClient opens a new MCP session for every call (a new server process on stdio).
+    from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
+
+    if isinstance(server_cmd, dict):
+        client = BasicMCPClient(server_cmd["url"])
+    else:
+        client = BasicMCPClient(server_cmd[0], args=server_cmd[1:], env=env)
+    tools = {t.metadata.name: t for t in await McpToolSpec(client=client).to_tool_list_async()}
+
+    async def call(name, args):
+        out = await tools[name].acall(**args)
+        if getattr(out, "is_error", False):
+            return {"status": "error", "text": out.content}
+        return {"text": out.content}
+
+    async def close():
+        pass
+
+    return md.version("llama-index-tools-mcp"), call, close
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 
