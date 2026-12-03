@@ -41,3 +41,14 @@ test('matrix reports changed, added and failed cells against a previous run', as
     assert.deepEqual(m.added.map(a => a.cell), ['nope|errors']);
     assert.equal(m.failed[0].cell, 'nope|errors');
 });
+
+test('pydantic-ai (Python driver): errors reach the model as a retry', async () => {
+    const r = await runScenario('pydantic-ai', 'errors', 30_000);
+    assert.match(r.clientVersion, /^\d+\.\d+\.\d+/);
+    assert.equal(r.outcome, 'thrown error');
+});
+
+test('openai-agents (Python driver): parallel answers are not mixed up', async () => {
+    const r = await runScenario('openai-agents', 'parallel', 30_000);
+    assert.equal(r.outcome, 'correct');
+});

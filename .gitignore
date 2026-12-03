@@ -4,3 +4,4 @@ logs/
 .goose-root/
 target/
 .taste-skill/
+.venv-py/

@@ -42,7 +42,64 @@ const versionOf = (pkg: string) => {
     return 'unknown';
 };
 
+// Clients in other languages run as a driver process that speaks JSON lines (see adapters/py_driver.py).
+async function driverClient(command: string, args: string[], env: Record<string, string>): Promise<Client> {
+    const { spawn } = await import('node:child_process');
+    const { createInterface } = await import('node:readline');
+    const proc = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const lines = createInterface({ input: proc.stdout! });
+    const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+    let ready: (v: { version: string }) => void;
+    let failStart: (e: Error) => void;
+    const started = new Promise<{ version: string }>((res, rej) => ((ready = res), (failStart = rej)));
+    lines.on('line', line => {
+        let msg: { ready?: boolean; version?: string; id?: number; ok?: unknown; error?: string; kind?: string };
+        try {
+            msg = JSON.parse(line);
+        } catch {
+            return; // a library printed to stdout
+        }
+        if (msg.ready) return ready({ version: msg.version ?? 'unknown' });
+        const p = pending.get(msg.id!);
+        if (!p) return;
+        pending.delete(msg.id!);
+        if ('ok' in msg) p.resolve(msg.ok);
+        else p.reject(new Error(`${msg.kind ? `${msg.kind}: ` : ''}${msg.error}`));
+    });
+    proc.on('exit', code => {
+        failStart(new Error(`driver exited with code ${code}`));
+        for (const p of pending.values()) p.reject(new Error(`driver exited with code ${code}`));
+        pending.clear();
+    });
+    const { version } = await started;
+    let nextId = 1;
+    const send = (msg: object) => proc.stdin!.write(JSON.stringify(msg) + '\n');
+    return {
+        version,
+        call: (name, callArgs, options) =>
+            new Promise((resolve, reject) => {
+                const id = nextId++;
+                pending.set(id, { resolve, reject });
+                options?.signal?.addEventListener('abort', () => send({ op: 'cancel', id }), { once: true });
+                send({ op: 'call', id, name, args: callArgs });
+            }),
+        close: async () => {
+            send({ op: 'close' });
+            await new Promise(res => {
+                const t = setTimeout(() => (proc.kill('SIGKILL'), res(null)), 8000);
+                proc.once('exit', () => (clearTimeout(t), res(null)));
+            });
+        }
+    };
+}
+
+const PY = existsSync(path.join(ROOT, '.venv-py/bin/python')) ? path.join(ROOT, '.venv-py/bin/python') : 'python3';
+const pyDriver = (name: string) => (env: Record<string, string>) =>
+    driverClient(PY, [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify([SERVER.command, ...SERVER.args])], env);
+
 export const CLIENTS: Record<string, (env: Record<string, string>) => Promise<Client>> = {
+    'pydantic-ai': pyDriver('pydantic-ai'),
+    'openai-agents': pyDriver('openai-agents'),
     'ai-sdk': async env => {
         const { createMCPClient } = await import('@ai-sdk/mcp');
         const stdio = await import('@ai-sdk/mcp/mcp-stdio');
@@ -110,6 +167,10 @@ const errorShape = (value: unknown) => {
     return 'success';
 };
 
+type Settled = Awaited<ReturnType<typeof settle>>;
+// One short label for any settled call: "rejected: <message>", "pending", or the tool-error shape of a result.
+const describe = (r: Settled) => (r.state === 'rejected' ? `rejected: ${r.error.slice(0, 80)}` : r.state === 'pending' ? 'pending' : errorShape(r.value));
+
 export async function runScenario(clientName: string, scenario: string, capMs = 75_000): Promise<Result> {
     const make = CLIENTS[clientName];
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
@@ -142,7 +203,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
         }
         if (scenario === 'exit') {
             const r = await settle(client.call('fail', { mode: 'exit' }), Math.min(capMs, 15_000));
-            return { ...base, outcome: r.state === 'rejected' ? 'rejected' : r.state, durationMs: r.durationMs, detail: r };
+            return { ...base, outcome: r.state === 'rejected' ? 'rejected' : describe(r), durationMs: r.durationMs, detail: r };
         }
         if (scenario === 'restart') {
             // The stdio server exits mid-call; do later calls on the same client work again?
@@ -151,14 +212,14 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const next = [];
             for (let i = 0; i < 2; i++) next.push(await settle(client.call('weather', { city: `after-${i}` }), Math.min(capMs, 15_000)));
             const ok = next.filter(r => r.state === 'resolved' && errorShape(r.value) === 'success').length;
-            const outcome = ok === next.length ? 'recovers' : ok > 0 ? 'recovers on a later call' : `stays dead: ${next[0].state === 'rejected' ? next[0].error.slice(0, 80) : next[0].state}`;
+            const outcome = ok === next.length ? 'recovers' : ok > 0 ? 'recovers on a later call' : `stays dead: ${describe(next[0])}`;
             return { ...base, outcome, durationMs: next.reduce((a, r) => a + r.durationMs, 0), detail: next };
         }
         if (scenario === 'parallel') {
             const n = 50;
             const t0 = Date.now();
             const rs = await Promise.all(Array.from({ length: n }, (_, i) => settle(client.call('weather', { city: `city-${i}` }), capMs)));
-            const mixed = rs.filter((r, i) => r.state === 'resolved' && !JSON.stringify(r.value).includes(`city-${i}"`)).length;
+            const mixed = rs.filter((r, i) => r.state === 'resolved' && !new RegExp(`city-${i}(?!\\d)`).test(JSON.stringify(r.value))).length;
             const failed = rs.filter(r => r.state !== 'resolved').length;
             const outcome = failed ? `${failed} of ${n} failed` : mixed ? `${mixed} of ${n} answers mixed up` : 'correct';
             return { ...base, outcome, durationMs: Date.now() - t0, detail: { failed, mixed, firstError: rs.find(r => r.state === 'rejected') } };
