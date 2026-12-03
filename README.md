@@ -12,7 +12,7 @@ Reported upstream. Status as of 2026-12-02.
 
 | Project | What breaks | Report | Fix |
 |---|---|---|---|
-| Vercel AI SDK `@ai-sdk/mcp` | A tool result with `isError: true` reaches the model as a success (Anthropic gets no `is_error`) | [vercel/ai#25585](https://github.com/vercel/ai/issues/25585) | [PR #25663](https://github.com/vercel/ai/pull/25663), open |
+| Vercel AI SDK `@ai-sdk/mcp` | A tool result with `isError: true` reaches the model as a success (Anthropic gets no `is_error`) | [vercel/ai#25585](https://github.com/vercel/ai/issues/25585) | fixed in [PR #25759](https://github.com/vercel/ai/pull/25759), merged (co-author) |
 | Vercel AI SDK `@ai-sdk/mcp` (v6) | HTTP tool call hangs forever when the server dies mid-call | [vercel/ai#25586](https://github.com/vercel/ai/issues/25586) | fixed on main, backport requested |
 | Vercel AI SDK `@ai-sdk/mcp` | Aborting a tool call never tells the server; over stdio it runs the cancelled work to the end | [vercel/ai#25701](https://github.com/vercel/ai/issues/25701) | [PR #25702](https://github.com/vercel/ai/pull/25702), open |
 | Vercel AI SDK `@ai-sdk/mcp` | stdio reads a large message in quadratic time: 80 MB takes 10.3 s | [vercel/ai#25704](https://github.com/vercel/ai/issues/25704) | [PR #25705](https://github.com/vercel/ai/pull/25705), open: 80 MB in 0.24 s |
@@ -22,7 +22,7 @@ Reported upstream. Status as of 2026-12-02.
 | goose + MCP Rust SDK (rmcp) | A stdio tool response over 16 MB is dropped silently; the call hangs for the full 5-minute timeout | [goose#13894](https://github.com/aaif-goose/goose/issues/13894), [rust-sdk#1513](https://github.com/modelcontextprotocol/rust-sdk/issues/1513) | [rust-sdk PR #1522](https://github.com/modelcontextprotocol/rust-sdk/pull/1522), open: configurable limit |
 | Inspect AI agent bridge | The bridge rejects `item_reference` items that the AI SDK sends after a text + tool call step | [inspect_ai#6809](https://github.com/UKGovernmentBEIS/inspect_ai/issues/6809) | fixed in [#6842](https://github.com/UKGovernmentBEIS/inspect_ai/pull/6842) |
 | AG-UI `@ag-ui/langchain` | Peer dependency `zod ^3` blocks install next to `@langchain/core` 1.x, which needs zod 4 | [ag-ui#3497](https://github.com/ag-ui-protocol/ag-ui/issues/3497) | [PR #3505](https://github.com/ag-ui-protocol/ag-ui/pull/3505), open |
-| Pydantic Logfire `instrument_mcp` (mcp 1.x) | A failed tool call is traced as a successful span | | [PR #2985](https://github.com/pydantic/logfire/pull/2985), open |
+| Pydantic Logfire `instrument_mcp` (mcp 1.x) | A failed tool call is traced as a successful span | | [PR #2985](https://github.com/pydantic/logfire/pull/2985), merged |
 
 ## Client × scenario
 

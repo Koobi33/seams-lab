@@ -447,7 +447,7 @@ document.getElementById('apply-fix').addEventListener('click', e => {
 // Findings tabs
 const FIND = {
   vercel: [
-    ['#25585', 'A tool result with isError reaches the model as a success', 'PR #25663 open'],
+    ['#25585', 'A tool result with isError reaches the model as a success', 'fixed in PR #25759, merged'],
     ['#25586', 'v6: HTTP tool call hangs when the server dies mid-call', 'fixed on main, backport asked'],
     ['#25701', 'Aborting a call never tells the server', 'PR #25702 open'],
     ['#25704', 'stdio reads a large message in quadratic time', 'PR #25705 open'],
@@ -464,7 +464,7 @@ const FIND = {
   other: [
     ['Inspect #6809', 'The agent bridge rejects item_reference from the AI SDK', 'fixed in #6842'],
     ['AG-UI #3497', 'Peer zod ^3 blocks install next to @langchain/core 1.x', 'PR #3505 open'],
-    ['Logfire #2985', 'A failed MCP tool call is traced as a successful span', 'PR open']
+    ['Logfire #2985', 'A failed MCP tool call is traced as a successful span', 'PR merged']
   ]
 };
 const URLS = { '#25585': 'https://github.com/vercel/ai/issues/25585', '#25586': 'https://github.com/vercel/ai/issues/25586', '#25701': 'https://github.com/vercel/ai/issues/25701', '#25704': 'https://github.com/vercel/ai/issues/25704', '#25730': 'https://github.com/vercel/ai/issues/25730', '#12341': 'https://github.com/langchain-ai/langchainjs/issues/12341', '#12342': 'https://github.com/langchain-ai/langchainjs/issues/12342', 'goose #13894': 'https://github.com/aaif-goose/goose/issues/13894', 'rmcp #1513': 'https://github.com/modelcontextprotocol/rust-sdk/issues/1513', 'Inspect #6809': 'https://github.com/UKGovernmentBEIS/inspect_ai/issues/6809', 'AG-UI #3497': 'https://github.com/ag-ui-protocol/ag-ui/issues/3497', 'Logfire #2985': 'https://github.com/pydantic/logfire/pull/2985' };
