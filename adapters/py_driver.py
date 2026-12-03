@@ -221,8 +221,24 @@ async def open_agno():
     return md.version("agno"), call, tools.close
 
 
+async def open_semantic_kernel():
+    from semantic_kernel.connectors.mcp import MCPStdioPlugin, MCPStreamableHttpPlugin
+
+    if isinstance(server_cmd, dict):
+        plugin = MCPStreamableHttpPlugin(name="lab", url=server_cmd["url"])
+    else:
+        plugin = MCPStdioPlugin(name="lab", command=server_cmd[0], args=server_cmd[1:], env=env)
+    await plugin.connect()
+
+    async def call(name, args):
+        contents = await plugin.call_tool(name, **args)
+        return {"text": "\n".join(str(c) for c in contents)}
+
+    return md.version("semantic-kernel"), call, plugin.close
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 
