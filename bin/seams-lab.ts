@@ -307,6 +307,13 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const outcome = failed ? `${failed} of ${n} failed` : mixed ? `${mixed} of ${n} answers mixed up` : 'correct';
             return { ...base, outcome, durationMs: Date.now() - t0, detail: { failed, mixed, firstError: rs.find(r => r.state === 'rejected') } };
         }
+        if (scenario === 'struct') {
+            // A result with structuredContent and an empty content list: does the data reach the caller?
+            const r = await settle(client.call('weather_struct_only', { city: 'Oslo' }), Math.min(capMs, 30_000));
+            const seen = r.state === 'resolved' && /tempC/.test(JSON.stringify(r.value));
+            const outcome = r.state !== 'resolved' ? describe(r) : seen ? 'data reaches the caller' : 'data lost';
+            return { ...base, outcome, durationMs: r.durationMs, detail: r };
+        }
         if (scenario === 'long') {
             // A healthy 70 s job that reports progress every second: past the common 60 s default timeout.
             const seconds = 70;
@@ -320,7 +327,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     }
 }
 
-export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session'];
+export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct'];
 // Names used in the hunt rotation (config/hunt.txt in the ops repo).
 export const ALIASES: Record<string, string> = { timeout: 'hang', crash: 'exit' };
 
