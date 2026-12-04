@@ -210,7 +210,16 @@ if (args.includes('--http')) {
     const port = Number(args[args.indexOf('--port') + 1]) || 3333;
     const handler = createMcpHandler(buildServer);
     // Local only: bound to 127.0.0.1, no host/origin middleware.
-    serve({ fetch: req => (new URL(req.url).pathname === '/mcp' ? handler.fetch(req) : new Response('not found', { status: 404 })), port, hostname: '127.0.0.1' }, () =>
+    const debug = process.env.SEAMS_HTTP_DEBUG === '1';
+    const route = async (req: Request) => {
+        if (debug) {
+            const body = req.method === 'POST' ? await req.clone().text() : '';
+            console.error(`[http] ${req.method} ${req.headers.get('mcp-protocol-version') ?? '-'} ${body.slice(0, 120)}`);
+            req.signal.addEventListener('abort', () => console.error(`[http] request signal aborted: ${body.slice(0, 60)}`));
+        }
+        return handler.fetch(req);
+    };
+    serve({ fetch: req => (new URL(req.url).pathname === '/mcp' ? route(req) : new Response('not found', { status: 404 })), port, hostname: '127.0.0.1' }, () =>
         console.error(`[server] listening on http://127.0.0.1:${port}/mcp`)
     );
 } else {
