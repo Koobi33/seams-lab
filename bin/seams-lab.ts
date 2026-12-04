@@ -334,6 +334,14 @@ export const ALIASES: Record<string, string> = { timeout: 'hang', crash: 'exit' 
 type Row = Result | { client: string; scenario: string; outcome: 'runner error'; error: string };
 const key = (r: { client: string; scenario: string }) => `${r.client}|${r.scenario}`;
 
+// Timings jitter between runs ("40 MB in 6534 ms" vs "6331 ms"); only a 1.5x move counts as a change.
+export function sameOutcome(a: string, b: string) {
+    const ms = (s: string) => Number(/(\d+) ms/.exec(s)?.[1]);
+    if (a.replace(/\d+ ms/g, '') !== b.replace(/\d+ ms/g, '')) return false;
+    const [x, y] = [ms(a), ms(b)];
+    return !(x && y) || Math.max(x, y) / Math.min(x, y) < 1.5;
+}
+
 // Run every client against every scenario; compare with a previous run and report what changed or failed.
 export async function runMatrix(clients: string[], scenarios: string[], prev: Row[] = [], capMs = 75_000) {
     const rows: Row[] = [];
@@ -346,7 +354,7 @@ export async function runMatrix(clients: string[], scenarios: string[], prev: Ro
             }
         }
     const before = new Map(prev.map(r => [key(r), r.outcome]));
-    const changed = rows.filter(r => before.has(key(r)) && before.get(key(r)) !== r.outcome).map(r => ({ cell: key(r), from: before.get(key(r)), to: r.outcome }));
+    const changed = rows.filter(r => before.has(key(r)) && !sameOutcome(before.get(key(r))!, r.outcome)).map(r => ({ cell: key(r), from: before.get(key(r)), to: r.outcome }));
     const added = rows.filter(r => !before.has(key(r))).map(r => ({ cell: key(r), outcome: r.outcome }));
     const failed = rows.filter(r => r.outcome === 'runner error').map(r => ({ cell: key(r), error: (r as { error: string }).error }));
     return { rows, changed, added, failed };

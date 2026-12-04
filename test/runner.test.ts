@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { existsSync } from 'node:fs';
-import { runMatrix, runScenario } from '../bin/seams-lab.ts';
+import { runMatrix, runScenario, sameOutcome } from '../bin/seams-lab.ts';
 
 for (const client of ['ai-sdk', 'langchain', 'mcp-sdk', 'mastra']) {
     test(`${client}: errors reports the tool error`, async () => {
@@ -75,4 +75,11 @@ test('session: the raw MCP TS SDK client stays dead after the server drops the s
 test('session: Mastra starts a new session', async () => {
     const r = await runScenario('mastra', 'session', 20_000);
     assert.equal(r.outcome, 'new session');
+});
+
+test('sameOutcome ignores timing jitter but not real changes', () => {
+    assert.ok(sameOutcome('40 MB in 6534 ms', '40 MB in 6331 ms'));
+    assert.ok(!sameOutcome('40 MB in 6534 ms', '40 MB in 12000 ms'));
+    assert.ok(!sameOutcome('stays dead: error status', 'recovers'));
+    assert.ok(sameOutcome('recovers', 'recovers'));
 });
