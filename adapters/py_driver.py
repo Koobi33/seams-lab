@@ -285,8 +285,31 @@ async def open_openhands():
     return md.version("openhands-sdk"), call, close
 
 
+async def open_strands():
+    from mcp import StdioServerParameters, stdio_client
+    from strands.tools.mcp import MCPClient
+
+    if isinstance(server_cmd, dict):
+        client = MCPClient(url=server_cmd["url"], auto_reconnect=os.environ.get("SEAMS_STRANDS_RECONNECT") == "1")
+    else:
+        params = StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env)
+        client = MCPClient(lambda: stdio_client(params))
+    await asyncio.to_thread(client.start)
+    counter = iter(range(1, 10**9))
+
+    async def call(name, args):
+        # Same call MCPAgentTool makes for the agent (no timeout unless the tool sets one).
+        result = await client.call_tool_async(f"t{next(counter)}", name, args)
+        text = "\n".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in result.get("content", []))
+        if result.get("status") == "error":
+            return {"status": "error", "text": text}
+        return {"text": text, "structured": result.get("structuredContent")}
+
+    return md.version("strands-agents"), call, lambda: asyncio.to_thread(client.stop, None, None, None)
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 

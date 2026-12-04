@@ -100,10 +100,10 @@ const PY = process.env.SEAMS_PY ?? (existsSync(path.join(ROOT, '.venv-py/bin/pyt
 // CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), so it gets its own venv when present.
 // Some clients need their own venv: CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), and
 // smolagents 1.26 (mcpadapt) breaks with mcp 2.x until the fix on main ships.
-const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh' };
+const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands' };
 const pyFor = (name: string) => {
     const own = OWN_VENV[name] && path.join(ROOT, OWN_VENV[name], 'bin/python');
-    return own && existsSync(own) ? own : PY;
+    return process.env.SEAMS_PY ?? (own && existsSync(own) ? own : PY);
 };
 const pyDriver = (name: string) => (env: Record<string, string>, target?: Target) =>
     driverClient(pyFor(name), [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env);
@@ -139,6 +139,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     llamaindex: pyDriver('llamaindex'),
     agno: pyDriver('agno'),
     haystack: pyDriver('haystack'),
+    strands: pyDriver('strands'),
     // OpenHands SDK calls tools synchronously; a call can't be cancelled from outside.
     openhands: async (env, target) => ({ ...(await pyDriver('openhands')(env, target)), unsupported: ['cancel'] }),
     'semantic-kernel': pyDriver('semantic-kernel'),

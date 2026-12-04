@@ -11,3 +11,5 @@ adapters/rmcp-driver/target/
 .venv-sk/
 .venv-litellm/
 .venv-oh/
+.venv-strands/
+.venv-strands-main/
