@@ -37,6 +37,19 @@ let lateTool: unknown;
 const buildServer = (): McpServer => {
     const server = new McpServer({ name: 'seams-lab', version: '0.1.0' }, { capabilities: { tools: {}, logging: {} } });
 
+    // elicit scenario: the tool asks the user mid-call. A client without the capability gets an error result here;
+    // one that advertises it but has no handler may leave the call hanging.
+    server.registerTool('ask_user', { description: 'Ask the user to confirm, then report the answer', inputSchema: z.object({}) }, async (_args, ctx) => {
+        try {
+            const r = await ctx.mcpReq.elicitInput({ message: 'Proceed?', requestedSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] } });
+            event(`ask_user answered: ${r.action}`);
+            return text(`user answered: ${r.action} ${JSON.stringify(r.content ?? {})}`);
+        } catch (e) {
+            event(`ask_user elicitation failed: ${(e as Error).message}`);
+            return { content: [{ type: 'text', text: `elicitation failed: ${(e as Error).message}` }], isError: true };
+        }
+    });
+
     // list_changed scenario: add_tool registers late_tool; the SDK then sends notifications/tools/list_changed.
     server.registerTool('add_tool', { description: 'Register a new tool named late_tool', inputSchema: z.object({}) }, async () => {
         if (!lateTool) lateTool = server.registerTool('late_tool', { description: 'Added at runtime', inputSchema: z.object({}) }, async () => text('late tool ran'));

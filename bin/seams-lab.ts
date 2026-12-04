@@ -367,13 +367,20 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const outcome = token === 'none' ? `${ended}, no progress token` : ended;
             return { ...base, outcome, durationMs: r.durationMs, detail: { ...r, progressToken: token, server } };
         }
+        if (scenario === 'elicit') {
+            const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));
+            const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');
+            const outcome = r.state === 'pending' ? 'hangs (no answer to elicitation)'
+                : /user answered: (\w+)/.exec(text)?.[0] ?? (/does not support|not supported|elicitation failed/i.test(text) ? 'declined: not supported' : describe(r));
+            return { ...base, outcome, durationMs: r.durationMs, detail: r };
+        }
         throw new Error(`unknown scenario: ${scenario} (${SCENARIOS.join(', ')})`);
     } finally {
         await client.close().catch(() => {});
     }
 }
 
-export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct'];
+export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct', 'elicit'];
 // Names used in the hunt rotation (config/hunt.txt in the ops repo).
 export const ALIASES: Record<string, string> = { timeout: 'hang', crash: 'exit' };
 
