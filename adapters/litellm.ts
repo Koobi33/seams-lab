@@ -46,7 +46,11 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
     return {
         version,
         call: (name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal }) =>
-            client.callTool({ name: `lab-${name}`, arguments: args }, { signal: options?.signal }),
+            // SEAMS_LITELLM_PROGRESS=1: ask for progress and reset the timeout on it, to see whether the gateway forwards progress.
+            client.callTool({ name: `lab-${name}`, arguments: args }, {
+                signal: options?.signal,
+                ...(process.env.SEAMS_LITELLM_PROGRESS === '1' && { onprogress: (p: unknown) => console.error('[progress]', JSON.stringify(p)), resetTimeoutOnProgress: true })
+            }),
         close: async () => {
             await client.close().catch(() => {});
             try {
