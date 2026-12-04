@@ -202,6 +202,22 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             close: () => mcp.disable()
         };
     },
+    cline: async (env, target) => {
+        // SEAMS_CLINE_CORE points at a build from source (sdk/packages/core/dist/index.js).
+        const { InMemoryMcpManager, createDefaultMcpServerClientFactory } = await import(process.env.SEAMS_CLINE_CORE ?? '@cline/core');
+        const manager = new InMemoryMcpManager({ clientFactory: createDefaultMcpServerClientFactory() });
+        const transport = target?.url
+            ? { type: 'streamableHttp' as const, url: target.url }
+            : { type: 'stdio' as const, command: SERVER.command, args: SERVER.args, env: { ...process.env, ...env } as Record<string, string> };
+        await manager.registerServer({ name: 'lab', transport });
+        await manager.listTools('lab');
+        return {
+            version: versionOf('@cline/core'),
+            // What a Cline MCP tool's execute() runs (createMcpTools in @cline/core).
+            call: (name, args, options) => manager.callTool({ serverName: 'lab', toolName: name, arguments: args, context: { agentId: 'seams', iteration: 0, signal: options?.signal } }) as any,
+            close: () => manager.dispose()
+        };
+    },
     'mcp-sdk': async (env, target) => {
         const { Client: McpClient } = await import('@modelcontextprotocol/client');
         const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
