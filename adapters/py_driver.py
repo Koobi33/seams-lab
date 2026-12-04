@@ -308,8 +308,26 @@ async def open_strands():
     return md.version("strands-agents"), call, lambda: asyncio.to_thread(client.stop, None, None, None)
 
 
+async def open_camel():
+    from camel.utils.mcp_client import create_mcp_client
+
+    if isinstance(server_cmd, dict):
+        config = {"url": server_cmd["url"]}
+    else:
+        config = {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
+    client = create_mcp_client(config)
+    await client.__aenter__()
+    tools = {t.get_function_name(): t for t in client.get_tools()}
+
+    async def call(name, args):
+        # ChatAgent._aexecute_tool runs tool.func.async_call; the string is what the model sees.
+        return {"text": str(await tools[name].func.async_call(**args))}
+
+    return md.version("camel-ai"), call, lambda: client.__aexit__(None, None, None)
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 

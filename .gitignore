@@ -13,3 +13,5 @@ adapters/rmcp-driver/target/
 .venv-oh/
 .venv-strands/
 .venv-strands-main/
+.venv-camel/
+.venv-camel-main/
