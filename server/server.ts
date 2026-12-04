@@ -33,8 +33,15 @@ async function listFiles(dir: string): Promise<string[]> {
     return out;
 }
 
+let lateTool: unknown;
 const buildServer = (): McpServer => {
     const server = new McpServer({ name: 'seams-lab', version: '0.1.0' }, { capabilities: { tools: {}, logging: {} } });
+
+    // list_changed scenario: add_tool registers late_tool; the SDK then sends notifications/tools/list_changed.
+    server.registerTool('add_tool', { description: 'Register a new tool named late_tool', inputSchema: z.object({}) }, async () => {
+        if (!lateTool) lateTool = server.registerTool('late_tool', { description: 'Added at runtime', inputSchema: z.object({}) }, async () => text('late tool ran'));
+        return text('late_tool registered');
+    });
 
     server.registerTool(
         'read_file',
