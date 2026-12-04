@@ -355,8 +355,17 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             // A healthy 70 s job that reports progress every second: past the common 60 s default timeout.
             const seconds = 70;
             const r = await settle(client.call('slow_progress', { seconds }), Math.max(capMs, (seconds + 15) * 1000));
-            const outcome = r.state === 'resolved' && JSON.stringify(r.value).includes('finished') ? 'completes' : r.state === 'pending' ? 'pending' : `killed after ${Math.round(r.durationMs / 1000)} s`;
-            return { ...base, outcome, durationMs: r.durationMs, detail: r };
+            const ended = r.state === 'resolved' && JSON.stringify(r.value).includes('finished') ? 'completes' : r.state === 'pending' ? 'pending' : `killed after ${Math.round(r.durationMs / 1000)} s`;
+            // Whether the request carried a progressToken: without one the server can't report progress,
+            // so a client that resets its timeout on progress still dies at its default (n8n#46404).
+            const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+            const deadline = Date.now() + Math.max(1000, (seconds + 5) * 1000 - r.durationMs);
+            while (!readServer().some(l => l.includes('slow_progress')) && Date.now() < deadline) await new Promise(res => setTimeout(res, 500));
+            const server = readServer();
+            const tokenLine = server.find(l => l.includes('slow_progress'));
+            const token = !tokenLine ? 'unknown' : /progress token: none/.test(tokenLine) ? 'none' : 'sent';
+            const outcome = token === 'none' ? `${ended}, no progress token` : ended;
+            return { ...base, outcome, durationMs: r.durationMs, detail: { ...r, progressToken: token, server } };
         }
         throw new Error(`unknown scenario: ${scenario} (${SCENARIOS.join(', ')})`);
     } finally {
