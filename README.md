@@ -38,6 +38,9 @@ Same MCP server, same scenario, default client settings unless noted.
 | Response over 16 MB on stdio | 80 MB in 10.3 s, quadratic (#25704) | over 10 MB closes the transport (SDK limit) | | hangs 5 min (#13894) | |
 | 50 parallel calls | correct | correct | | | correct |
 | HTTP session lost (server restart, 404) | session cleared, `onSessionExpired` fires; later calls get 400 until a new client is created (by design) | every call fails "Session not found" (SDK v2, typescript-sdk#3056) | | starts a new session, calls work | |
+| 70 s job that reports progress every second | completes (no timeout by default) | rejects after 60 s; no `progressToken` sent | rejects after 60 s; no `progressToken` sent | completes, token sent | |
+| Result with a content block type from a newer spec, next to normal text | whole result rejected (`Invalid tools/call result`) | whole result rejected | whole result rejected | model gets an error instead of the text | |
+| Server asks the user mid-call (elicitation), client has no handler | refused at once, no hang | refused at once, no hang | refused at once, no hang | refused at once, no hang | |
 
 Empty cells: not run yet.
 
