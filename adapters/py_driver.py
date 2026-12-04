@@ -259,8 +259,34 @@ async def open_haystack():
     return md.version("mcp-haystack"), call, close
 
 
+async def open_openhands():
+    # OpenHands SDK runs MCP on its own loop and calls tools synchronously.
+    os.environ.setdefault("OPENHANDS_SUPPRESS_BANNER", "1")
+    from openhands.sdk.mcp import MCPServer, create_mcp_tools
+    from openhands.sdk.mcp.tool import MCPToolAction
+
+    if isinstance(server_cmd, dict):
+        server = MCPServer(url=server_cmd["url"], transport="http")
+    else:
+        server = MCPServer(command=server_cmd[0], args=server_cmd[1:], env=env)
+    client = await asyncio.to_thread(create_mcp_tools, {"lab": server})
+    tools = {t.name: t for t in client.tools}
+
+    async def call(name, args):
+        obs = await asyncio.to_thread(lambda: tools[name](MCPToolAction(data=args)))
+        text = "\n".join(c.text for c in obs.to_llm_content if getattr(c, "text", None))
+        return {"status": "error", "text": text} if obs.is_error else {"text": text}
+
+    async def close():
+        closer = getattr(client, "close", None) or getattr(client, "sync_close", None)
+        if closer:
+            await asyncio.to_thread(closer)
+
+    return md.version("openhands-sdk"), call, close
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack}[client_name]()
+    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 
