@@ -183,6 +183,25 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             close: () => mcp.disconnect()
         };
     },
+    genkit: async (env, target) => {
+        const { genkit } = await import('genkit');
+        const { createMcpClient } = await import('@genkit-ai/mcp');
+        // Genkit 1.x validates with ajv (draft-07 only); the first call of a tool whose inputSchema declares
+        // JSON Schema 2020-12 fails. Known, fixed in the ajv removal (genkit#7084). Use their documented switch.
+        const { setGenkitRuntimeConfig } = await import('@genkit-ai/core');
+        setGenkitRuntimeConfig({ jsonSchemaMode: 'interpret' });
+        const ai = genkit({});
+        const server = target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> };
+        const mcp = createMcpClient({ name: 'lab', mcpServer: server });
+        await mcp.ready();
+        // What generate() runs for a tool request: the tool action named "lab/<tool>".
+        const tools = Object.fromEntries((await mcp.getActiveTools(ai)).map(t => [t.__action.name.split('/').pop()!, t])) as Record<string, any>;
+        return {
+            version: versionOf('@genkit-ai/mcp'),
+            call: (name, args, options) => tools[name](args, { abortSignal: options?.signal }),
+            close: () => mcp.disable()
+        };
+    },
     'mcp-sdk': async (env, target) => {
         const { Client: McpClient } = await import('@modelcontextprotocol/client');
         const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
