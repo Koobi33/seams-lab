@@ -367,6 +367,16 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const outcome = token === 'none' ? `${ended}, no progress token` : ended;
             return { ...base, outcome, durationMs: r.durationMs, detail: { ...r, progressToken: token, server } };
         }
+        if (scenario === 'future') {
+            const one = async (tool: string) => {
+                const r = await settle(client.call(tool, {}), Math.min(capMs, 30_000));
+                const text = JSON.stringify(r.state === 'resolved' ? r.value : '');
+                return { r, verdict: r.state !== 'resolved' ? `lost (${describe(r).slice(0, 60)})` : text.includes('known text') ? 'ok' : 'text lost' };
+            };
+            const fields = await one('future_fields');
+            const block = await one('future_block');
+            return { ...base, outcome: `extra fields: ${fields.verdict}; unknown block: ${block.verdict}`, durationMs: fields.r.durationMs + block.r.durationMs, detail: { fields: fields.r, block: block.r } };
+        }
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));
             const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');
@@ -380,7 +390,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     }
 }
 
-export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct', 'elicit'];
+export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct', 'elicit', 'future'];
 // Names used in the hunt rotation (config/hunt.txt in the ops repo).
 export const ALIASES: Record<string, string> = { timeout: 'hang', crash: 'exit' };
 

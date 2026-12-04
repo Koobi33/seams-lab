@@ -37,6 +37,14 @@ let lateTool: unknown;
 const buildServer = (): McpServer => {
     const server = new McpServer({ name: 'seams-lab', version: '0.1.0' }, { capabilities: { tools: {}, logging: {} } });
 
+    // future scenario: a result from a newer server, with a field and a content block type this client doesn't know.
+    server.registerTool('future_fields', { description: 'Return a result with extra fields from a newer protocol version', inputSchema: z.object({}) }, async () =>
+        ({ content: [{ type: 'text', text: 'known text', x_future_field: 1 }], x_future_field: { a: 1 } }) as unknown as CallToolResult
+    );
+    server.registerTool('future_block', { description: 'Return a result with a content block type from a newer protocol version', inputSchema: z.object({}) }, async () =>
+        ({ content: [{ type: 'text', text: 'known text' }, { type: 'x_future_block', value: 1 }] }) as unknown as CallToolResult
+    );
+
     // elicit scenario: the tool asks the user mid-call. A client without the capability gets an error result here;
     // one that advertises it but has no handler may leave the call hanging.
     server.registerTool('ask_user', { description: 'Ask the user to confirm, then report the answer', inputSchema: z.object({}) }, async (_args, ctx) => {
