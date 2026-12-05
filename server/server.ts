@@ -113,6 +113,7 @@ const buildServer = (): McpServer => {
             inputSchema: z.object({ seconds: z.number().int().min(1).max(120) })
         },
         async ({ seconds }, ctx) => {
+            event(`slow_task started (${seconds}s)`);
             let done = 0;
             for (; done < seconds; done++) {
                 if (ctx.mcpReq.signal.aborted) {

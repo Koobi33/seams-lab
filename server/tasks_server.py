@@ -2,6 +2,7 @@
 stdio by default; `--http PORT` for Streamable HTTP. Logs to stderr."""
 import asyncio, sys
 from fastmcp import FastMCP
+from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_tasks import TasksExtension
 
 mcp = FastMCP("lab-tasks")
@@ -15,6 +16,14 @@ async def slow_task(seconds: int) -> str:
         await asyncio.sleep(1)
     print(f"[tasks-server] slow_task finished {seconds}s", file=sys.stderr, flush=True)
     return f"finished {seconds} seconds"
+
+# taskreq scenario: a tool that can only run as a task. A client without Tasks support should
+# see a clear error, not a hang or a silent empty result.
+@mcp.tool(task=TaskConfig(mode="required"))
+async def task_required(seconds: int = 1) -> str:
+    """Only runs as an MCP task."""
+    await asyncio.sleep(seconds)
+    return f"task finished {seconds}s"
 
 if __name__ == "__main__":
     if "--http" in sys.argv:

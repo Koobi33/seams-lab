@@ -403,6 +403,20 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const block = await one('future_block');
             return { ...base, outcome: `extra fields: ${fields.verdict}; unknown block: ${block.verdict}`, durationMs: fields.r.durationMs + block.r.durationMs, detail: { fields: fields.r, block: block.r } };
         }
+        if (scenario === 'timeoutretry') {
+            // A 40 s tool against a client whose default timeout is shorter: how many times does the server start it?
+            const r = await settle(client.call('slow_task', { seconds: 40 }), Math.max(capMs, 150_000));
+            await new Promise(res => setTimeout(res, 3000));
+            const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : [];
+            const starts = server.filter(l => l.includes('slow_task started')).length;
+            return { ...base, outcome: `${describe(r)}; server started the tool ${starts}x`, durationMs: r.durationMs, detail: { client: r, server } };
+        }
+        if (scenario === 'taskreq') {
+            // Run against server/tasks_server.py (SEAMS_TARGET_URL or SEAMS_SERVER): a tool with taskSupport "required".
+            const r = await settle(client.call('task_required', { seconds: 1 }), Math.min(capMs, 30_000));
+            const outcome = r.state === 'pending' ? 'hangs' : r.state === 'resolved' && /task finished/.test(JSON.stringify(r.value)) ? 'runs (task or sync)' : describe(r);
+            return { ...base, outcome, durationMs: r.durationMs, detail: r };
+        }
         if (scenario === 'mrtr') {
             // Same question as elicit, asked the 2026-07-28 way: the tool returns inputRequired and expects a retry.
             const r = await settle(client.call('ask_user_mrtr', {}), Math.min(capMs, 30_000));
