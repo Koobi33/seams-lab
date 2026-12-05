@@ -4,11 +4,11 @@ A fault-injection harness for MCP clients and gateways. It runs the same failure
 
 The bugs it finds live at the seams between projects, where each side's own tests pass: an MCP SDK, an agent framework's adapter, a gateway, an eval harness, a model provider.
 
-**[Pick a client and a failure on the site →](https://koobi33.github.io/seams-lab/)** · 11 issues and 9 pull requests across 7 projects, listed below.
+**[Pick a client and a failure on the site →](https://koobi33.github.io/seams-lab/)** · 27 issues and 16 pull requests across 20 projects, listed below.
 
 ## Findings
 
-Reported upstream. Status as of 2026-12-02.
+Reported upstream. Status as of 2026-12-05.
 
 | Project | What breaks | Report | Fix |
 |---|---|---|---|
@@ -23,6 +23,23 @@ Reported upstream. Status as of 2026-12-02.
 | Inspect AI agent bridge | The bridge rejects `item_reference` items that the AI SDK sends after a text + tool call step | [inspect_ai#6809](https://github.com/UKGovernmentBEIS/inspect_ai/issues/6809) | fixed in [#6842](https://github.com/UKGovernmentBEIS/inspect_ai/pull/6842) |
 | AG-UI `@ag-ui/langchain` | Peer dependency `zod ^3` blocks install next to `@langchain/core` 1.x, which needs zod 4 | [ag-ui#3497](https://github.com/ag-ui-protocol/ag-ui/issues/3497) | [PR #3505](https://github.com/ag-ui-protocol/ag-ui/pull/3505), open |
 | Pydantic Logfire `instrument_mcp` (mcp 1.x) | A failed tool call is traced as a successful span | | [PR #2985](https://github.com/pydantic/logfire/pull/2985), merged |
+| Google ADK `McpToolset` | Never recovers after a Streamable HTTP server restart when the 404 carries a JSON-RPC error | [adk-python#8499](https://github.com/google/adk-python/issues/8499) | [PR #8500](https://github.com/google/adk-python/pull/8500), open |
+| CrewAI `MCPClient` | Never starts a new session after a Streamable HTTP server restart | [crewAI#10208](https://github.com/crewAIInc/crewAI/issues/10208) | [PR #10209](https://github.com/crewAIInc/crewAI/pull/10209), open |
+| LlamaIndex `tools-mcp` | A tool failure surfaces as a TaskGroup exception group instead of the error | | [PR #24692](https://github.com/run-llama/llama_index/pull/24692), open |
+| Semantic Kernel MCP plugin | A tool result with `isError` reaches the model as a normal result | [semantic-kernel#14975](https://github.com/microsoft/semantic-kernel/issues/14975) | [PR #14977](https://github.com/microsoft/semantic-kernel/pull/14977), open |
+| Agno `MCPTools` | A failed MCP tool call reaches the model as the repr of its content | [agno#12134](https://github.com/agno-agi/agno/issues/12134) | fix ready |
+| Mastra `MCPClient` | Parallel calls after a stdio server exits fail with "Not connected" | [mastra#32356](https://github.com/mastra-ai/mastra/issues/32356) | fix ready |
+| Mastra `MCPClient` | `enableProgressTracking` doesn't keep a long call alive past the timeout | [mastra#32406](https://github.com/mastra-ai/mastra/issues/32406) | fix ready |
+| FastMCP client | Streamable HTTP client is unusable after a call times out at 300 s or more | [fastmcp#7041](https://github.com/PrefectHQ/fastmcp/issues/7041) | |
+| OpenAI Agents SDK | On mcp 1.x, `Runner.run` raises CancelledError when the server goes away mid-run | [openai-agents-python#6401](https://github.com/openai/openai-agents-python/issues/6401) | |
+| Genkit `@genkit-ai/mcp` | Aborting `generate()` doesn't cancel the MCP tool call, and `generate()` waits for it | [genkit#7481](https://github.com/genkit-ai/genkit/issues/7481) | fix ready |
+| Cline SDK `@cline/core` | Abort and timeout never send `notifications/cancelled`; the tool keeps running | [cline#15960](https://github.com/cline/cline/issues/15960) | [PR #15963](https://github.com/cline/cline/pull/15963), open |
+| Cline SDK `@cline/core` | One slow tool call blocks every other call to the same server | [cline#15961](https://github.com/cline/cline/issues/15961) | |
+| Cline SDK `@cline/core` | After a stdio server exits, every call fails until the session restarts | [cline#15970](https://github.com/cline/cline/issues/15970) | [PR #15971](https://github.com/cline/cline/pull/15971), open |
+| n8n agents | A long MCP call that reports progress still times out at 60 s (no `progressToken`) | [n8n#46404](https://github.com/n8n-io/n8n/issues/46404) | community PR open |
+| n8n agents | After an MCP server restarts, the agent's tools stay broken until n8n restarts | [n8n#46479](https://github.com/n8n-io/n8n/issues/46479) | fix ready |
+| CAMEL `MCPClient` | A tool result with `isError` reaches the agent as a successful result | [camel#4590](https://github.com/camel-ai/camel/issues/4590) | fix ready |
+| Strands Agents `MCPClient` | `auto_reconnect` doesn't recognize `-32001 Session not found` from TypeScript SDK servers | [harness-sdk#6730](https://github.com/strands-agents/harness-sdk/issues/6730) | fix ready |
 
 ## Client × scenario
 
