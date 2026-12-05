@@ -341,7 +341,11 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
         if (scenario === 'big') {
             const bytes = 40 * 1024 * 1024;
             const r = await settle(client.call('big_output', { bytes }), capMs);
-            return { ...base, outcome: r.state === 'resolved' ? `40 MB in ${r.durationMs} ms` : r.state, durationMs: r.durationMs, detail: { state: r.state, ...(r.state === 'rejected' && { error: r.error }) } };
+            // A client that drops the connection on an oversized message may never recover (openai/codex#65857).
+            const next = await settle(client.call('weather', { city: 'after-big' }), Math.min(capMs, 15_000));
+            const nextOk = next.state === 'resolved' && errorShape(next.value) === 'success';
+            const first = r.state === 'resolved' ? `40 MB in ${r.durationMs} ms` : r.state;
+            return { ...base, outcome: nextOk ? first : `${first}; next call: ${describe(next)}`, durationMs: r.durationMs, detail: { state: r.state, ...(r.state === 'rejected' && { error: r.error }), next } };
         }
         if (scenario === 'exit') {
             const r = await settle(client.call('fail', { mode: 'exit' }), Math.min(capMs, 15_000));
