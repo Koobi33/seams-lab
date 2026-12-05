@@ -9,6 +9,8 @@ const log = msg => (console.error(msg), appendFileSync(new URL('server.log', imp
 
 const server = new McpServer({ name: 'lab', version: '1.0.0' });
 server.registerTool('slow_task', { inputSchema: { seconds: z.number() } }, async ({ seconds }, { signal }) => {
+    log(`[server] slow_task started (${seconds}s)`);
+    signal.addEventListener('abort', () => log('[server] got notifications/cancelled'));
     for (let i = 0; i < seconds * 10; i++) {
         if (signal.aborted) {
             log(`[server] slow_task cancelled after ${i / 10}s`);
