@@ -218,6 +218,26 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             close: () => manager.dispose()
         };
     },
+    gemini: async (env, target) => {
+        // Gemini CLI's own MCP path: connectToMcpServer + discoverTools, then the tool invocation the CLI runs.
+        const core: any = await import('@google/gemini-cli-core');
+        const cfg = target?.url
+            ? new core.MCPServerConfig(undefined, undefined, undefined, undefined, undefined, target.url)
+            : new core.MCPServerConfig(SERVER.command, SERVER.args, { ...process.env, ...env } as Record<string, string>);
+        const ctx = { sanitizationConfig: {}, emitMcpDiagnostic: () => {}, isTrustedFolder: () => true };
+        const workspace = new core.WorkspaceContext(process.cwd());
+        const mcp = await core.connectToMcpServer('0.0.0', 'lab', cfg, false, workspace, ctx);
+        const bus = new core.MessageBus(new core.PolicyEngine(), false, true);
+        const tools = Object.fromEntries((await core.discoverTools('lab', cfg, mcp, ctx, bus)).map((t: any) => [t.serverToolName ?? t.name, t]));
+        return {
+            version: versionOf('@google/gemini-cli-core'),
+            call: async (name, args, options) => {
+                const result = await tools[name].build(args).execute({ abortSignal: options?.signal ?? new AbortController().signal });
+                return result.error ? { status: 'error', text: JSON.stringify(result.llmContent).slice(0, 2000) } : result.llmContent;
+            },
+            close: () => mcp.close()
+        };
+    },
     'mcp-sdk': async (env, target) => {
         const { Client: McpClient } = await import('@modelcontextprotocol/client');
         const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
