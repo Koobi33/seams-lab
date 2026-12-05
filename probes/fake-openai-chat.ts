@@ -1,11 +1,13 @@
 // Minimal OpenAI-compatible Chat Completions server for driving agent runtimes without a real model.
 // First turn: one tool call to the tool whose name ends with TOOL (default slow_progress) with ARGS; after a tool result: "done".
+// CALLS='[["fail",{"mode":"exit"}],["weather",{"city":"a"}]]' makes one call per turn in that order (names matched by suffix).
 // Usage: PORT=4700 TOOL=slow_progress ARGS='{"seconds":70}' npx tsx probes/fake-openai-chat.ts
 import { createServer } from 'node:http';
 
 const port = Number(process.env.PORT ?? 4700);
 const toolSuffix = process.env.TOOL ?? 'slow_progress';
 const args = process.env.ARGS ?? '{"seconds":70}';
+const calls: [string, unknown][] = process.env.CALLS ? JSON.parse(process.env.CALLS) : [[toolSuffix, JSON.parse(args)]];
 createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -15,10 +17,12 @@ createServer(async (req, res) => {
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'fake', object: 'model' }] }));
         return;
     }
-    const answered = (body.messages ?? []).some((m: any) => m.role === 'tool');
-    const tool = (body.tools ?? []).map((t: any) => t.function?.name).find((n: string) => n?.endsWith(toolSuffix));
-    const message = !answered && tool
-        ? { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: tool, arguments: args } }] }
+    const toolMsgs = (body.messages ?? []).filter((m: any) => m.role === 'tool');
+    for (const m of toolMsgs.slice(-1)) console.error(`[model] tool result: ${JSON.stringify(m.content).slice(0, 300)}`);
+    const next = calls[toolMsgs.length];
+    const tool = next && (body.tools ?? []).map((t: any) => t.function?.name).find((n: string) => n?.endsWith(next[0]));
+    const message = tool
+        ? { role: 'assistant', content: null, tool_calls: [{ id: `call_${toolMsgs.length + 1}`, type: 'function', function: { name: tool, arguments: JSON.stringify(next[1]) } }] }
         : { role: 'assistant', content: 'done' };
     const finish = message.tool_calls ? 'tool_calls' : 'stop';
     const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
