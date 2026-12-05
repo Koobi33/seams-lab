@@ -4,7 +4,7 @@ A fault-injection harness for MCP clients and gateways. It runs the same failure
 
 The bugs it finds live at the seams between projects, where each side's own tests pass: an MCP SDK, an agent framework's adapter, a gateway, an eval harness, a model provider.
 
-**[Pick a client and a failure on the site →](https://koobi33.github.io/seams-lab/)** · 27 issues and 16 pull requests across 20 projects, listed below.
+**[Pick a client and a failure on the site →](https://koobi33.github.io/seams-lab/)** · 31 issues and 18 pull requests across 23 projects, listed below.
 
 ## Findings
 
@@ -37,9 +37,14 @@ Reported upstream. Status as of 2026-12-05.
 | Cline SDK `@cline/core` | One slow tool call blocks every other call to the same server | [cline#15961](https://github.com/cline/cline/issues/15961) | |
 | Cline SDK `@cline/core` | After a stdio server exits, every call fails until the session restarts | [cline#15970](https://github.com/cline/cline/issues/15970) | [PR #15971](https://github.com/cline/cline/pull/15971), open |
 | n8n agents | A long MCP call that reports progress still times out at 60 s (no `progressToken`) | [n8n#46404](https://github.com/n8n-io/n8n/issues/46404) | community PR open |
-| n8n agents | After an MCP server restarts, the agent's tools stay broken until n8n restarts | [n8n#46479](https://github.com/n8n-io/n8n/issues/46479) | fix ready |
+| n8n agents | After an MCP server restarts, the agent's tools stay broken until n8n restarts | [n8n#46479](https://github.com/n8n-io/n8n/issues/46479) | [PR #46487](https://github.com/n8n-io/n8n/pull/46487), open |
 | CAMEL `MCPClient` | A tool result with `isError` reaches the agent as a successful result | [camel#4590](https://github.com/camel-ai/camel/issues/4590) | fix ready |
 | Strands Agents `MCPClient` | `auto_reconnect` doesn't recognize `-32001 Session not found` from TypeScript SDK servers | [harness-sdk#6730](https://github.com/strands-agents/harness-sdk/issues/6730) | fix ready |
+| Codex CLI | An MCP tool result over 8 MiB on stdio closes the transport, and the server stays dead for the rest of the session (regression in 0.173.0) | [codex#65857](https://github.com/openai/codex/issues/65857) | reported (Codex takes no external PRs) |
+| Zed | A context server request that times out is never cancelled on the server; the tool keeps running | [zed#67897](https://github.com/zed-industries/zed/issues/67897) | fix ready |
+| Semantic Kernel MCP plugin | A `resource_link` in a tool result fails the whole call | [semantic-kernel#14995](https://github.com/microsoft/semantic-kernel/issues/14995) | [PR #14996](https://github.com/microsoft/semantic-kernel/pull/14996), open |
+| goose | A `resource_link` in a tool result never reaches the model | [goose#14061](https://github.com/aaif-goose/goose/issues/14061) | fix ready |
+| Gemini CLI | Cancelling an MCP tool call never sends `notifications/cancelled`; the server keeps running the tool | [comment in gemini-cli#30427](https://github.com/google-gemini/gemini-cli/issues/30427#issuecomment-7438693208) | fix ready |
 
 ## Client × scenario
 
