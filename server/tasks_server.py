@@ -1,0 +1,23 @@
+"""MCP server with a task-augmented tool (FastMCP task=True), for the Tasks scenarios.
+stdio by default; `--http PORT` for Streamable HTTP. Logs to stderr."""
+import asyncio, sys
+from fastmcp import FastMCP
+from fastmcp_tasks import TasksExtension
+
+mcp = FastMCP("lab-tasks")
+# In-memory task queue: tasks live as long as this process.
+mcp.add_extension(TasksExtension(url="memory://"))
+
+@mcp.tool(task=True)
+async def slow_task(seconds: int) -> str:
+    """Works for N seconds as an MCP task."""
+    for i in range(seconds):
+        await asyncio.sleep(1)
+    print(f"[tasks-server] slow_task finished {seconds}s", file=sys.stderr, flush=True)
+    return f"finished {seconds} seconds"
+
+if __name__ == "__main__":
+    if "--http" in sys.argv:
+        mcp.run(transport="http", port=int(sys.argv[sys.argv.index("--http") + 1]))
+    else:
+        mcp.run()

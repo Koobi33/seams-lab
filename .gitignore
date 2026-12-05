@@ -15,3 +15,5 @@ adapters/rmcp-driver/target/
 .venv-strands-main/
 .venv-camel/
 .venv-camel-main/
+.venv-tasks/
+tasks-server.log
