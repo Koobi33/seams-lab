@@ -1,6 +1,7 @@
 // Minimal OpenAI Responses API server (SSE) for driving Codex without a real model.
 // Calls MCP tool TOOL on server SERVER (namespace mcp__SERVER) with ARGS, one call per turn, then answers "done".
 // CALLS='[["fail",{"mode":"exit"}],["weather",{"city":"a"}]]' gives a sequence of calls instead.
+// PAUSE_MS waits before answering each turn after the first tool result (time to restart a server between calls).
 // Usage: PORT=4710 SERVER=lab TOOL=slow_task ARGS='{"seconds":5}' npx tsx probes/fake-openai-responses.ts
 import { createServer } from 'node:http';
 
@@ -21,6 +22,7 @@ createServer(async (req, res) => {
     const outputs = (body.input ?? []).filter((i: any) => i.type === 'function_call_output');
     console.error(`[model] POST ${req.url} tools=${(body.tools ?? []).length} outputs=${outputs.length}`);
     for (const o of outputs) console.error(`[model] tool output: ${JSON.stringify(o.output).slice(0, 300)}`);
+    if (outputs.length && process.env.PAUSE_MS) await new Promise(r => setTimeout(r, Number(process.env.PAUSE_MS)));
     const id = `resp-${++n}`;
     const next = calls[outputs.length];
     const item = !next
