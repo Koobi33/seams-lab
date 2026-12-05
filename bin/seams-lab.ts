@@ -403,6 +403,14 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const block = await one('future_block');
             return { ...base, outcome: `extra fields: ${fields.verdict}; unknown block: ${block.verdict}`, durationMs: fields.r.durationMs + block.r.durationMs, detail: { fields: fields.r, block: block.r } };
         }
+        if (scenario === 'mrtr') {
+            // Same question as elicit, asked the 2026-07-28 way: the tool returns inputRequired and expects a retry.
+            const r = await settle(client.call('ask_user_mrtr', {}), Math.min(capMs, 30_000));
+            const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');
+            const outcome = r.state === 'pending' ? 'hangs'
+                : /user answered: [\w{}":]+/.exec(text)?.[0] ?? (/inputRequired|input_required|inputRequests/i.test(text) ? `raw inputRequired reaches the caller` : describe(r));
+            return { ...base, outcome, durationMs: r.durationMs, detail: r };
+        }
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));
             const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');
@@ -416,7 +424,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     }
 }
 
-export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct', 'elicit', 'future'];
+export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct', 'elicit', 'future', 'mrtr'];
 // Names used in the hunt rotation (config/hunt.txt in the ops repo).
 export const ALIASES: Record<string, string> = { timeout: 'hang', crash: 'exit' };
 

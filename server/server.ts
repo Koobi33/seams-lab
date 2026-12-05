@@ -4,7 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
-import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
+import { acceptedContent, createMcpHandler, inputRequired, McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 
@@ -56,6 +56,24 @@ const buildServer = (): McpServer => {
             event(`ask_user elicitation failed: ${(e as Error).message}`);
             return { content: [{ type: 'text', text: `elicitation failed: ${(e as Error).message}` }], isError: true };
         }
+    });
+
+    // mrtr scenario: on the 2026-07-28 revision a tool asks for input by returning inputRequired;
+    // the client must fulfil the embedded elicitation and retry the call with inputResponses.
+    server.registerTool('ask_user_mrtr', { description: 'Ask the user to confirm (multi-round-trip), then report the answer', inputSchema: z.object({}) }, async (_args, ctx) => {
+        const responses = ctx.mcpReq.inputResponses as Record<string, { action?: string }> | undefined;
+        const action = responses?.confirm?.action;
+        if (action && action !== 'accept') {
+            event(`ask_user_mrtr answered: ${action}`);
+            return text(`user answered: ${action}`);
+        }
+        const answer = acceptedContent(ctx.mcpReq.inputResponses, 'confirm');
+        if (answer === undefined) {
+            event(`ask_user_mrtr round 1: inputResponses=${JSON.stringify(ctx.mcpReq.inputResponses ?? null)}`);
+            return inputRequired({ inputRequests: { confirm: inputRequired.elicit({ message: 'Proceed?', requestedSchema: z.object({ ok: z.boolean() }) }) } });
+        }
+        event(`ask_user_mrtr answered: ${JSON.stringify(answer)}`);
+        return text(`user answered: ${JSON.stringify(answer)}`);
     });
 
     // list_changed scenario: add_tool registers late_tool; the SDK then sends notifications/tools/list_changed.
