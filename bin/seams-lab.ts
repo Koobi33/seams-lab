@@ -294,8 +294,10 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
     if (scenario === 'session') return runSession(clientName, make, capMs);
     const eventLog = path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
-    const client = await make({ SEAMS_EVENT_LOG: eventLog });
-    const base = { client: clientName, clientVersion: client.version, scenario, transport: 'stdio' as const };
+    // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.
+    const targetUrl = process.env.SEAMS_TARGET_URL;
+    const client = await make({ SEAMS_EVENT_LOG: eventLog }, targetUrl ? { url: targetUrl } : undefined);
+    const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
     try {
         if (client.unsupported?.includes(scenario)) return { ...base, outcome: 'unsupported', durationMs: 0, detail: null };
         if (scenario === 'errors') {
