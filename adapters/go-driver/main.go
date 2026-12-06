@@ -7,10 +7,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -39,6 +41,36 @@ func sdkVersion() string {
 	return "unknown"
 }
 
+// elicit2 scenario (SEAMS_ELICIT=1): answer like elicitAnswer in bin/seams-lab.ts. Nil otherwise, so the client
+// declares no elicitation capability.
+func elicitHandler() func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+	if os.Getenv("SEAMS_ELICIT") == "" {
+		return nil
+	}
+	re := regexp.MustCompile(`seams-case=(\w+) tag=(\w+) delay=(\d+)`)
+	return func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		m := re.FindStringSubmatch(req.Params.Message)
+		if m == nil {
+			m = []string{"", "", "", "0"}
+		}
+		delay, _ := strconv.Atoi(m[3])
+		time.Sleep(time.Duration(delay) * time.Millisecond)
+		switch m[1] {
+		case "decline", "cancel":
+			return &mcp.ElicitResult{Action: m[1]}, nil
+		case "throw":
+			return nil, errors.New("seams handler boom")
+		case "url":
+			return &mcp.ElicitResult{Action: "accept"}, nil
+		case "invalid":
+			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"name": m[2], "age": "thirty"}}, nil
+		case "missing":
+			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"age": 30}}, nil
+		}
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"name": m[2], "age": 30}}, nil
+	}
+}
+
 func main() {
 	ctx := context.Background()
 	var transport mcp.Transport
@@ -60,6 +92,7 @@ func main() {
 		ResourceListChangedHandler: func(context.Context, *mcp.ResourceListChangedRequest) {
 			out(map[string]any{"event": map[string]any{"kind": "list_changed"}})
 		},
+		ElicitationHandler: elicitHandler(),
 	})
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {

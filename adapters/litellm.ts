@@ -43,7 +43,13 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
         await new Promise(r => setTimeout(r, 500));
     }
     const { Client: McpClient, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
-    const client = new McpClient({ name: 'seams-lab', version: '0.1.0' });
+    // elicit2: the downstream client answers elicitation (elicitAnswer), so the gateway's relay is under test.
+    const elicit = env.SEAMS_ELICIT === '1';
+    const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, elicit ? { capabilities: { elicitation: { form: {} } }, ...(!env.SEAMS_LEGACY_ONLY && { versionNegotiation: { mode: 'auto' as const } }) } : undefined);
+    if (elicit) {
+        const { elicitAnswer } = await import('../bin/seams-lab.ts');
+        client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
+    }
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/`), { requestInit: { headers: { 'x-litellm-api-key': `Bearer ${KEY}` } } }));
     return {
         version,

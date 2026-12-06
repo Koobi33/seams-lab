@@ -6,10 +6,10 @@ use std::sync::Arc;
 use rmcp::{
     ClientHandler, RoleClient, ServiceExt,
     model::{
-        CallToolRequest, CallToolRequestParams, ClientRequest, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam,
+        CallToolRequest, CallToolRequestParams, ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam,
         ServerNotification, ServerResult, SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
     },
-    service::{NotificationContext, PeerRequestOptions},
+    service::{ClientLifecycleMode, ClientServiceExt, NotificationContext, PeerRequestOptions, RequestContext},
     transport::TokioChildProcess,
 };
 use serde_json::{Value, json};
@@ -24,9 +24,36 @@ async fn out(stdout: &Arc<Mutex<tokio::io::Stdout>>, v: Value) {
 }
 
 // subscribe scenario: rmcp's resource callbacks report to the runner as {"event": {...}} lines.
-struct Lab(Arc<Mutex<tokio::io::Stdout>>);
+// elicit2 scenario (SEAMS_ELICIT=1): declare form elicitation and answer like elicitAnswer in bin/seams-lab.ts.
+struct Lab(Arc<Mutex<tokio::io::Stdout>>, bool);
 
 impl ClientHandler for Lab {
+    fn get_info(&self) -> ClientConfig {
+        let mut config = ClientConfig::default();
+        if self.1 {
+            config.capabilities = serde_json::from_value(json!({"elicitation": {"form": {}}})).expect("capabilities");
+        }
+        config
+    }
+    async fn create_elicitation(&self, request: ElicitRequestParams, _: RequestContext<RoleClient>) -> Result<ElicitResult, ErrorData> {
+        let message = match &request {
+            ElicitRequestParams::FormElicitationParams { message, .. } | ElicitRequestParams::UrlElicitationParams { message, .. } => message.clone(),
+            #[allow(unreachable_patterns)]
+            _ => String::new(),
+        };
+        let field = |key: &str| message.split(' ').find_map(|w| w.strip_prefix(key)).unwrap_or("").to_string();
+        let (case, tag) = (field("seams-case="), field("tag="));
+        tokio::time::sleep(std::time::Duration::from_millis(field("delay=").parse().unwrap_or(0))).await;
+        Ok(match case.as_str() {
+            "decline" => ElicitResult::new(ElicitationAction::Decline),
+            "cancel" => ElicitResult::new(ElicitationAction::Cancel),
+            "throw" => return Err(ErrorData::internal_error("seams handler boom", None)),
+            "url" => ElicitResult::new(ElicitationAction::Accept),
+            "invalid" => ElicitResult::new(ElicitationAction::Accept).with_content(json!({"name": tag, "age": "thirty"})),
+            "missing" => ElicitResult::new(ElicitationAction::Accept).with_content(json!({"age": 30})),
+            _ => ElicitResult::new(ElicitationAction::Accept).with_content(json!({"name": tag, "age": 30})),
+        })
+    }
     async fn on_resource_updated(&self, params: ResourceUpdatedNotificationParam, _: NotificationContext<RoleClient>) {
         out(&self.0, json!({"event": {"kind": "updated", "uri": params.uri}})).await;
     }
@@ -41,7 +68,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cmd = Command::new(&cmd_line[0]);
     cmd.args(&cmd_line[1..]).stderr(std::process::Stdio::null());
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
-    let client = Arc::new(Lab(stdout.clone()).serve(TokioChildProcess::new(cmd)?).await?);
+    let lab = Lab(stdout.clone(), std::env::var("SEAMS_ELICIT").is_ok());
+    // elicit2: rmcp's Auto lifecycle (server/discover, legacy fallback), so 2026-07-28 MRTR is exercised where offered.
+    let client = Arc::new(if lab.1 {
+        lab.serve_with_lifecycle(TokioChildProcess::new(cmd)?, ClientLifecycleMode::Auto { preferred_versions: vec![ProtocolVersion::V_2026_07_28], legacy_version: None }).await?
+    } else {
+        lab.serve(TokioChildProcess::new(cmd)?).await?
+    });
     // On 2026-07-28 a subscription is a Peer::listen stream (its notifications skip ClientHandler); dropping the
     // sender cancels it. On 2025-era connections it is resources/subscribe + resources/unsubscribe.
     let modern = client.peer_info().is_some_and(|i| i.protocol_version == ProtocolVersion::V_2026_07_28);

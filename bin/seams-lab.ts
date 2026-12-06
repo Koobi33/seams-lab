@@ -178,7 +178,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     'mcp-use-ts': async (env, target) => {
         process.env.MCP_USE_ANONYMIZED_TELEMETRY = 'false';
         const { MCPClient } = await import('@mcp-use/client');
-        const lab = target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' };
+        const lab = { ...(target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }), ...(env.SEAMS_ELICIT && { onElicitation: elicitAnswer }) };
         const client = MCPClient.fromDict({ mcpServers: { lab } });
         const session = await client.createSession('lab');
         const known = new Set(session.connector.tools.map(t => t.name));
@@ -220,7 +220,12 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const stdio = await import('@ai-sdk/mcp/mcp-stdio');
         // 1.x only exports the Experimental_ name.
         const StdioMCPTransport = (stdio as Record<string, unknown>).StdioMCPTransport as typeof stdio.Experimental_StdioMCPTransport ?? stdio.Experimental_StdioMCPTransport;
-        const mcp = await createMCPClient({ transport: target?.url ? { type: 'http', url: target.url } : new StdioMCPTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }) });
+        const mcp = await createMCPClient({ ...(env.SEAMS_ELICIT && { capabilities: { elicitation: {} } }), transport: target?.url ? { type: 'http', url: target.url } : new StdioMCPTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }) });
+        // elicit2: the documented pair, capabilities.elicitation plus onElicitationRequest.
+        if (env.SEAMS_ELICIT) {
+            const { ElicitationRequestSchema } = await import('@ai-sdk/mcp');
+            mcp.onElicitationRequest(ElicitationRequestSchema, req => elicitAnswer(req.params as never) as never);
+        }
         const tools = await mcp.tools();
         const version = versionOf('@ai-sdk/mcp');
         return {
@@ -253,12 +258,37 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             onResourcesUpdated: (r: { uri: string }) => void events.push({ kind: 'updated', uri: r.uri }),
             onResourcesListChanged: () => void events.push({ kind: 'list_changed' })
         };
-        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }), ...subscribe } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }), ...subscribe, ...(process.env.SEAMS_ELICIT_LC === 'legacy' && { mode: 'legacy', onElicitation: (req: never) => elicitAnswer(req) as never }) } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries((await client.getTools()).map(t => [t.name.replace(/^lab__?/, ''), t]));
+        // elicit2 on the default (auto/modern) config: elicitation is a LangGraph interrupt, answered by resuming the
+        // graph with createMCPElicitationResume. SEAMS_ELICIT_LC=legacy uses mode "legacy" + onElicitation instead.
+        const graphCall = env.SEAMS_ELICIT && process.env.SEAMS_ELICIT_LC !== 'legacy' && (await (async () => {
+            const { StateGraph, MessagesAnnotation, MemorySaver, Command, START, END } = await import('@langchain/langgraph');
+            const { ToolNode } = await import('@langchain/langgraph/prebuilt');
+            const { AIMessage } = await import('@langchain/core/messages');
+            const { createMCPElicitationResume } = await import('@langchain/mcp-adapters');
+            const graph = new StateGraph(MessagesAnnotation).addNode('tools', new ToolNode(Object.values(tools))).addEdge(START, 'tools').addEdge('tools', END).compile({ checkpointer: new MemorySaver() });
+            let n = 0;
+            return async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+                const config = { configurable: { thread_id: `t${++n}` }, signal };
+                let out: any = await graph.invoke({ messages: [new AIMessage({ content: '', tool_calls: [{ id: `tc-${n}`, name: tools[name].name, args }] })] }, config);
+                for (let round = 0; out.__interrupt__?.length && round < 10; round++) {
+                    const resume = {};
+                    for (const intr of out.__interrupt__) {
+                        const answers: Record<string, unknown> = {};
+                        for (const [key, req] of Object.entries((intr.value as { requests: Record<string, never> }).requests)) answers[key] = await elicitAnswer(req);
+                        Object.assign(resume, createMCPElicitationResume(intr, answers as never));
+                    }
+                    out = await graph.invoke(new Command({ resume }), config);
+                }
+                if (out.__interrupt__?.length) return { status: 'error', text: `still interrupted: ${JSON.stringify(out.__interrupt__).slice(0, 300)}` };
+                return out.messages.at(-1);
+            };
+        })());
         return {
             version: versionOf('@langchain/mcp-adapters'),
             call: (name, args, options) =>
-                tools[name].invoke({ type: 'tool_call', id: `tc-${name}`, name: tools[name].name, args }, { signal: options?.signal } as never),
+                graphCall ? graphCall(name, args, options?.signal) : tools[name].invoke({ type: 'tool_call', id: `tc-${name}`, name: tools[name].name, args }, { signal: options?.signal } as never),
             // No prompts API in @langchain/mcp-adapters.
             ...(subscribe && { events }),
             extra: {
@@ -272,7 +302,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     },
     mastra: async (env, target) => {
         const { MCPClient } = await import('@mastra/mcp');
-        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }), ...(env.SEAMS_ELICIT && { inputRequests: ({ params }: { params: never }) => elicitAnswer(params) }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
         const mastraEvents: SubEvent[] = [];
         return {
@@ -391,7 +421,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     'mcp-sdk': async (env, target) => {
         const { Client: McpClient } = await import('@modelcontextprotocol/client');
         const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
-        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' });
+        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT ? { capabilities: { elicitation: { form: {} } }, versionNegotiation: { mode: 'auto' } } : undefined);
+        // elicit2: one handler serves both eras (2026-07-28 inputRequired is fulfilled through it and retried).
+        if (env.SEAMS_ELICIT) client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
         if (target?.url) {
             const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
             await client.connect(new StreamableHTTPClientTransport(new URL(target.url)));
@@ -517,6 +549,92 @@ async function runOldServer(clientName: string, make: (env: Record<string, strin
     }
 }
 
+// elicit2 scenario: what every adapter's elicitation handler answers. The server's elicit_case tool puts
+// "seams-case=<case> tag=<tag> delay=<ms>" in the message; drivers in other languages implement the same table.
+export async function elicitAnswer(params: { message?: string; mode?: string }): Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }> {
+    const [, c = '', tag = '', delay = '0'] = /seams-case=(\w+) tag=(\w+) delay=(\d+)/.exec(params.message ?? '') ?? [];
+    await new Promise(r => setTimeout(r, Number(delay)));
+    if (c === 'decline' || c === 'cancel') return { action: c };
+    if (c === 'throw') throw new Error('seams handler boom');
+    if (c === 'url') return { action: 'accept' };
+    if (c === 'invalid') return { action: 'accept', content: { name: tag, age: 'thirty' } };
+    if (c === 'missing') return { action: 'accept', content: { age: 30 } };
+    return { action: 'accept', content: { name: tag, age: 30 } };
+}
+
+// Spec 2025-11-25 client/elicitation and 2026-07-28 basic/patterns/mrtr. Cases: accept, decline, cancel; content that
+// breaks requestedSchema (SHOULD validate); handler throws (a JSON-RPC error, not a hang); two parallel elicitations
+// answered out of order (2026: inputs MUST NOT leak into a parallel request); cancel while the handler is busy;
+// 2025 only: url mode to a client that declared form only (MUST answer -32602).
+async function runElicit2(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, capMs: number): Promise<Result> {
+    const cap = Math.min(capMs, 25_000);
+    const ask = async (c: string, tag: string, delay = 0, signal?: AbortSignal) => {
+        const r = await settle(client.call('elicit_case', { case: c, tag, delay }, { signal }), cap);
+        if (process.env.SEAMS_DEBUG) console.error(`[elicit2] ${c}/${tag}: ${r.state} ${r.durationMs} ms`);
+        return r;
+    };
+    const textOf = (r: Settled) => (r.state === 'resolved' ? JSON.stringify(r.value) : r.state === 'rejected' ? r.error : 'pending');
+    const parse = (r: Settled) => {
+        const t = textOf(r).replace(/\\"/g, '"');
+        const era = /elicit2 era=(\S+)/.exec(t)?.[1];
+        const caps = /caps=(\S+?) (?:result|error)/.exec(t)?.[1];
+        const result = /result=(\{.*?\})(?: state=| *"|$)/.exec(t)?.[1];
+        const error = /error code=(\S+) ([^"]*)/.exec(t);
+        const state = /state=(\S+?)"/.exec(t)?.[1];
+        return { era, caps, result, error: error ? `${error[1]} ${error[2].slice(0, 80)}` : undefined, state, raw: t.slice(0, 300) };
+    };
+    // 2026-07-28: the retry MUST echo requestState exactly (the tool minted "state-<tag>").
+    const label = (r: Settled, tag?: string) => {
+        const p = parse(r);
+        if (r.state === 'pending') return 'hangs';
+        if (p.result) return p.result + (p.era === '2026-07-28' && tag && p.state !== `state-${tag}` ? ` (requestState ${p.state})` : '');
+        if (p.error) return `server got error ${p.error}`;
+        return `caller: ${describe(r)} ${p.raw.slice(0, 120)}`;
+    };
+    const cases: Record<string, string> = {};
+    const t0 = Date.now();
+    const a = await ask('accept', 'a');
+    const era = parse(a).era ?? 'unknown';
+    cases.accept = label(a, 'a');
+    cases.decline = label(await ask('decline', 'b'), 'b');
+    cases.cancel = label(await ask('cancel', 'c'), 'c');
+    cases.invalid = label(await ask('invalid', 'd'), 'd');
+    cases.missing = label(await ask('missing', 'm'), 'm');
+    cases.throw = label(await ask('throw', 'e'));
+    // Parallel: A answers after 700 ms, B after 50 ms.
+    const [pa, pb] = await Promise.all([ask('accept', 'pa', 700), ask('accept', 'pb', 50)]);
+    const own = (r: Settled, tag: string) => (parse(r).result?.includes(`"name":"${tag}"`) && (parse(r).era !== '2026-07-28' || parse(r).state === `state-${tag}`) ? 'ok' : label(r, tag));
+    cases.parallel = `A ${own(pa, 'pa')}, B ${own(pb, 'pb')}`;
+    // Cancel while the handler is busy (answers after 3 s), then check the client still works.
+    if (client.unsupported?.includes('cancel')) cases.cancelBusy = 'unsupported';
+    else {
+        const noise: string[] = [];
+        const onNoise = (e: unknown) => void noise.push(String((e as Error)?.message ?? e).slice(0, 120));
+        process.on('unhandledRejection', onNoise);
+        process.on('uncaughtException', onNoise);
+        try {
+            const ac = new AbortController();
+            setTimeout(() => ac.abort(new Error('seams-lab abort')), 1000);
+            const g = await ask('slow', 'g', 3000, ac.signal);
+            await new Promise(r => setTimeout(r, 3500));
+            const after = await ask('accept', 'h');
+            const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8') : '';
+            const late = /elicit_case g (answered|retry|error)[^\n]*/.exec(server)?.[0] ?? 'no answer or retry';
+            // 2025 era: after the server cancelled its elicitation, a response for it SHOULD NOT arrive (basic/utilities/cancellation).
+            const tail = server.slice(server.indexOf('elicit_case g '), server.indexOf('tool=elicit_case', server.indexOf('elicit_case g ')));
+            const lateResponse = late.startsWith('elicit_case g error code=REQUEST_TIMEOUT') && /response id=/.test(tail) ? '; late response after cancel' : '';
+            cases.cancelBusy = `call: ${g.state === 'rejected' ? 'rejected' : label(g)}; server: ${late.slice(0, 100)}${lateResponse}; after: ${parse(after).result?.includes('"name":"h"') ? 'healthy' : label(after)}${noise.length ? `; unhandled errors: ${noise.join(' | ')}` : ''}`;
+        } finally {
+            process.off('unhandledRejection', onNoise);
+            process.off('uncaughtException', onNoise);
+        }
+    }
+    if (era === 'legacy') cases.url = label(await ask('url', 'u'));
+    const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : [];
+    const outcome = `era ${era} caps ${parse(a).caps ?? '?'}; ` + Object.entries(cases).map(([k, v]) => `${k}: ${v}`).join('; ');
+    return { ...base, outcome, durationMs: Date.now() - t0, detail: { cases, server: server.filter(l => /elicit_case|response id|cancelled/.test(l)) } };
+}
+
 export async function runScenario(clientName: string, scenario: string, capMs = 75_000): Promise<Result> {
     const make = CLIENTS[clientName];
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
@@ -532,6 +650,8 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     if (scenario === 'maxtimeout') Object.assign(timeoutEnv, { SEAMS_PROGRESS_RESET: '1' });
     // subscribe: the stdio server gets lab://counter and resources.subscribe; adapters wire their update callbacks.
     if (scenario === 'subscribe') Object.assign(timeoutEnv, { SEAMS_SUBSCRIBE: '1' });
+    // elicit2: adapters register an elicitation handler (elicitAnswer); elicit2legacy forces the 2025 era on the server.
+    if (scenario === 'elicit2' || scenario === 'elicit2legacy') Object.assign(timeoutEnv, { SEAMS_ELICIT: '1', ...(scenario === 'elicit2legacy' && { SEAMS_LEGACY_ONLY: '1' }) });
     const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
     try {
@@ -889,6 +1009,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
                 : /user answered: [\w{}":]+/.exec(text)?.[0] ?? (/inputRequired|input_required|inputRequests/i.test(text) ? `raw inputRequired reaches the caller` : describe(r));
             return { ...base, outcome, durationMs: r.durationMs, detail: r };
         }
+        if (scenario === 'elicit2' || scenario === 'elicit2legacy') return await runElicit2(client, base, eventLog, capMs);
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));
             const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');

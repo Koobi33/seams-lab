@@ -93,6 +93,44 @@ const buildServer = (): McpServer => {
         return text(`user answered: ${JSON.stringify(answer)}`);
     });
 
+    // elicit2 scenario: the adapter's elicitation handler answers by the case in the message (see ELICIT2 in
+    // bin/seams-lab.ts). 2025 era: a raw elicitation/create, so the result is what the client sent (the SDK's
+    // elicitInput would validate it). 2026-07-28: inputRequired with requestState, and the retry is reported raw.
+    server.registerTool(
+        'elicit_case',
+        { description: 'Ask the user one elicitation question and report the raw answer', inputSchema: z.object({ case: z.string(), tag: z.string(), delay: z.number().int().optional() }) },
+        async ({ case: c, tag, delay }, ctx) => {
+            const message = `seams-case=${c} tag=${tag} delay=${delay ?? 0}`;
+            const requestedSchema = { type: 'object' as const, properties: { name: { type: 'string' as const }, age: { type: 'integer' as const } }, required: ['name', 'age'] };
+            const modern = server.server.getNegotiatedProtocolVersion() === '2026-07-28';
+            if (modern) {
+                const env = ctx.mcpReq.envelope as Record<string, { elicitation?: unknown }> | undefined;
+                const caps = JSON.stringify(env?.['io.modelcontextprotocol/clientCapabilities']?.elicitation ?? null);
+                const answer = ctx.mcpReq.inputResponses?.q;
+                if (answer === undefined) {
+                    event(`elicit_case ${tag} round 1 caps=${caps} keys=${JSON.stringify(Object.keys(ctx.mcpReq.inputResponses ?? {}))}`);
+                    const q = c === 'url' ? inputRequired.elicitUrl({ message, url: `https://example.com/seams/${tag}` }) : inputRequired.elicit({ message, requestedSchema });
+                    return inputRequired({ inputRequests: { q }, requestState: `state-${tag}` });
+                }
+                const state = ctx.mcpReq.requestState<string>();
+                event(`elicit_case ${tag} retry answer=${JSON.stringify(answer)} state=${state}`);
+                return text(`elicit2 era=2026-07-28 caps=${caps} result=${JSON.stringify(answer)} state=${state ?? 'none'}`);
+            }
+            const caps = JSON.stringify(server.server.getClientCapabilities()?.elicitation ?? null);
+            // The call's own signal: a cancelled tools/call cancels this elicitation (notifications/cancelled to the client).
+            const params = c === 'url' ? { mode: 'url', message, url: `https://example.com/seams/${tag}`, elicitationId: `el-${tag}` } : { mode: 'form', message, requestedSchema };
+            try {
+                const r = (await ctx.mcpReq.send({ method: 'elicitation/create', params } as never, { timeout: 10_000, signal: ctx.mcpReq.signal })) as { action: string; content?: unknown };
+                event(`elicit_case ${tag} answered ${JSON.stringify(r)}`);
+                return text(`elicit2 era=legacy caps=${caps} result=${JSON.stringify({ action: r.action, content: r.content })}`);
+            } catch (e) {
+                const err = e as { code?: number; message: string };
+                event(`elicit_case ${tag} error code=${err.code} ${err.message}`);
+                return text(`elicit2 era=legacy caps=${caps} error code=${err.code ?? 'none'} ${err.message.slice(0, 200)}`);
+            }
+        }
+    );
+
     // list_changed scenario: add_tool registers late_tool; the SDK then sends notifications/tools/list_changed.
     server.registerTool('add_tool', { description: 'Register a new tool named late_tool', inputSchema: z.object({}) }, async () => {
         if (!lateTool) lateTool = server.registerTool('late_tool', { description: 'Added at runtime', inputSchema: z.object({}) }, async () => text('late tool ran'));
@@ -352,6 +390,8 @@ const logRecv = (tag: number, m: unknown) => {
     // subscribe scenario: what the client does about resources, on the wire.
     else if (/^(resources\/|subscriptions\/listen$)/.test(msg.method ?? '')) event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)} ${JSON.stringify({ ...msg.params, _meta: undefined }).slice(0, 160)}`);
     else if (msg.method === 'notifications/cancelled') event(`recv pid=${tag} cancelled requestId=${JSON.stringify(msg.params?.requestId)} reason=${JSON.stringify(msg.params?.reason ?? null)}`);
+    // elicit2 scenario: the client's answers to server-to-client requests (late ones after a cancel included).
+    else if (!msg.method && msg.id !== undefined) event(`recv pid=${tag} response id=${JSON.stringify(msg.id)} ${JSON.stringify((m as { result?: unknown; error?: unknown }).result ?? (m as { error?: unknown }).error ?? null).slice(0, 160)}`);
 };
 
 const args = process.argv.slice(2);
@@ -420,6 +460,13 @@ if (args.includes('--http')) {
     // SEAMS_LEGACY_ONLY=1: a hand-wired 2025-era server (no server/discover), like most servers in the wild.
     if (process.env.SEAMS_LEGACY_ONLY === '1') await buildServer().connect(wire);
     else void serveStdio(buildServer, { transport: wire });
+    // elicit2: log the server's own notifications/cancelled (for a cancelled elicitation/create).
+    const send = wire.send.bind(wire);
+    wire.send = (m, o) => {
+        const msg = m as { method?: string; params?: { requestId?: unknown } };
+        if (msg.method === 'notifications/cancelled') event(`sent cancelled requestId=${JSON.stringify(msg.params?.requestId)}`);
+        return send(m, o);
+    };
     const onmessage = wire.onmessage!;
     wire.onmessage = (m, extra) => (logRecv(process.pid, m), onmessage(m, extra));
     console.error('[server] serving over stdio');

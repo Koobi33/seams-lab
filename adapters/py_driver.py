@@ -23,6 +23,47 @@ def opt(key, value=None):
     return {key: TIMEOUT if value is None else value} if TIMEOUT else {}
 
 
+ELICIT = os.environ.get("SEAMS_ELICIT") == "1"
+
+
+async def elicit_answer(message, mode=None):
+    """elicit2 scenario: the same answer table as elicitAnswer in bin/seams-lab.ts."""
+    import re
+
+    m = re.search(r"seams-case=(\w+) tag=(\w+) delay=(\d+)", message or "")
+    case, tag, delay = (m.group(1), m.group(2), int(m.group(3))) if m else ("", "", 0)
+    await asyncio.sleep(delay / 1000)
+    if case in ("decline", "cancel"):
+        return case, None
+    if case == "throw":
+        raise RuntimeError("seams handler boom")
+    if case == "url":
+        return "accept", None
+    if case == "invalid":
+        return "accept", {"name": tag, "age": "thirty"}
+    if case == "missing":
+        return "accept", {"age": 30}
+    return "accept", {"name": tag, "age": 30}
+
+
+async def elicit_callback(context, params):
+    """The MCP SDK's ElicitationFnT (ADK, Strands, mcp-use take it as elicitation_callback)."""
+    try:
+        from mcp_types import ElicitResult
+    except ImportError:
+        from mcp.types import ElicitResult
+    action, content = await elicit_answer(params.message, getattr(params, "mode", None))
+    return ElicitResult(action=action, content=content)
+
+
+async def elicit_fastmcp(message, response_type, params, context):
+    """FastMCP's ElicitationHandler (pydantic-ai's elicitation_handler, a FastMCP Client)."""
+    from fastmcp.client.elicitation import ElicitResult
+
+    action, content = await elicit_answer(message, getattr(params, "mode", None))
+    return ElicitResult(action=action, content=content)
+
+
 def out(obj):
     sys.stdout.write(json.dumps(obj, default=str) + "\n")
     sys.stdout.flush()
@@ -83,9 +124,9 @@ async def open_pydantic_ai():
 
     subs = Subs()
     if isinstance(server_cmd, dict):
-        toolset = MCPToolset(server_cmd["url"], message_handler=subs.handler, **opt("read_timeout"))
+        toolset = MCPToolset(server_cmd["url"], message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}))
     else:
-        toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True), message_handler=subs.handler, **opt("read_timeout"))
+        toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True), message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}))
     await toolset.__aenter__()
 
     async def call(name, args):
@@ -180,7 +221,7 @@ async def open_adk():
     else:
         # ADK uses this as the stdio session read timeout too (5 s by default).
         params = StdioConnectionParams(server_params=StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env), **opt("timeout"))
-    toolset = McpToolset(connection_params=params)
+    toolset = McpToolset(connection_params=params, **({"elicitation_callback": elicit_callback} if ELICIT else {}))
     agent = LlmAgent(name="lab", model=ScriptedLlm(), tools=[toolset])
     runner = InMemoryRunner(agent=agent, app_name="seams")
     session = await runner.session_service.create_session(app_name="seams", user_id="u")
@@ -405,10 +446,10 @@ async def open_strands():
     from strands.tools.mcp import MCPClient
 
     if isinstance(server_cmd, dict):
-        client = MCPClient(url=server_cmd["url"], auto_reconnect=os.environ.get("SEAMS_STRANDS_RECONNECT") == "1")
+        client = MCPClient(url=server_cmd["url"], auto_reconnect=os.environ.get("SEAMS_STRANDS_RECONNECT") == "1", **({"elicitation_callback": elicit_callback} if ELICIT else {}))
     else:
         params = StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env)
-        client = MCPClient(lambda: stdio_client(params))
+        client = MCPClient(lambda: stdio_client(params), **({"elicitation_callback": elicit_callback} if ELICIT else {}))
     await asyncio.to_thread(client.start)
     counter = iter(range(1, 10**9))
 
@@ -462,11 +503,43 @@ async def open_langchain_py():
     from langchain.mcp import MCPAdapter
 
     target = server_cmd["url"] if isinstance(server_cmd, dict) else StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True)
-    adapter = MCPAdapter(Client(target, **opt("timeout")) if TIMEOUT else target)
+    # elicit2: a FastMCP Client with its own elicitation_handler, which MCPAdapter honors (SEAMS_ELICIT_LC=legacy);
+    # by default the adapter answers with a LangGraph interrupt, driven in call() below.
+    own = ELICIT and os.environ.get("SEAMS_ELICIT_LC") == "legacy"
+    adapter = MCPAdapter(Client(target, **opt("timeout"), **({"elicitation_handler": elicit_fastmcp} if own else {})) if TIMEOUT or own else target)
     await adapter.__aenter__()
     tools = {t.name: t for t in await adapter.list_tools()}
+    graph = None
+    if ELICIT and not own:
+        # Interrupt path: a one-node graph (ToolNode) with a checkpointer, resumed with {"responses": {key: answer}}.
+        from langchain_core.messages import AIMessage
+        from langgraph.checkpoint.memory import InMemorySaver
+        from langgraph.graph import END, START, MessagesState, StateGraph
+        from langgraph.prebuilt import ToolNode
+        from langgraph.types import Command
+
+        graph = StateGraph(MessagesState).add_node("tools", ToolNode(list(tools.values()))).add_edge(START, "tools").add_edge("tools", END).compile(checkpointer=InMemorySaver())
+        threads = iter(range(1, 10**9))
 
     async def call(name, args):
+        if graph is not None:
+            n = next(threads)
+            config = {"configurable": {"thread_id": f"t{n}"}}
+            out = await graph.ainvoke({"messages": [AIMessage(content="", tool_calls=[{"id": f"tc-{n}", "name": name, "args": args}])]}, config)
+            for _ in range(10):
+                pending = out.get("__interrupt__") or []
+                if not pending:
+                    break
+                resume = {}
+                for intr in pending:
+                    answers = {}
+                    for req in intr.value["requests"]:
+                        action, content = await elicit_answer(req["message"], req["mode"])
+                        answers[req["key"]] = {"action": action, **({"content": content} if content is not None else {})}
+                    resume[intr.id] = {"responses": answers}
+                out = await graph.ainvoke(Command(resume=resume if len(resume) > 1 else next(iter(resume.values()))), config)
+            msg = out["messages"][-1]
+            return {"status": getattr(msg, "status", None), "content": msg.content}
         msg = await tools[name].ainvoke({"type": "tool_call", "id": f"tc-{name}", "name": name, "args": args})
         # ToolMessage: content goes to the model, artifact (structuredContent) stays with the app.
         return {"status": msg.status, "content": msg.content, "artifact": msg.artifact}
@@ -482,7 +555,7 @@ async def open_mcp_use():
 
     lab = {"url": server_cmd["url"]} if isinstance(server_cmd, dict) else {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
     subs = Subs()
-    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler)
+    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}))
     tools = {t.name: t for t in await LangChainAdapter().create_tools(client)}
 
     async def call(name, args):
