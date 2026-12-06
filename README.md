@@ -49,6 +49,8 @@ Reported upstream. Status as of 2026-12-06.
 | CAMEL `MCPClient` | Only the first page of a paginated `tools/list` is used; later tools are missing | [camel#4593](https://github.com/camel-ai/camel/issues/4593) | fix ready |
 | Cline SDK `@cline/core` | The stdio client never answers server requests (`ping`), and a server request that reuses a pending id settles the tool call with `undefined` | [cline#15990](https://github.com/cline/cline/issues/15990) | [PR #15991](https://github.com/cline/cline/pull/15991), open |
 | LiteLLM proxy (MCP gateway) | A client cancel of a stdio tool call on a stateful session hangs every later request in that session | [comment in litellm#46657](https://github.com/BerriAI/litellm/issues/46657#issuecomment-7460247041) | [PR #56678](https://github.com/BerriAI/litellm/pull/56678), open |
+| Semantic Kernel MCP plugin | Only the first page of `tools/list` and `prompts/list` becomes kernel functions | [semantic-kernel#15004](https://github.com/microsoft/semantic-kernel/issues/15004) | [PR #15005](https://github.com/microsoft/semantic-kernel/pull/15005), open |
+| LlamaIndex `tools-mcp` | `include_resources` only turns the first page of resources and templates into tools | [llama_index#24738](https://github.com/run-llama/llama_index/issues/24738) | [PR #24739](https://github.com/run-llama/llama_index/pull/24739), open |
 
 ## Client × scenario
 
