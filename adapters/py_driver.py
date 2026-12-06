@@ -300,10 +300,13 @@ async def open_strands():
     async def call(name, args):
         # Same call MCPAgentTool makes for the agent (no timeout unless the tool sets one).
         result = await client.call_tool_async(f"t{next(counter)}", name, args)
-        text = "\n".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in result.get("content", []))
+        content = result.get("content", [])
+        text = "\n".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
         if result.get("status") == "error":
             return {"status": "error", "text": text}
-        return {"text": text, "structured": result.get("structuredContent")}
+        # Keep non-text blocks (image, document) so content scenarios can see what reached the agent.
+        others = [c for c in content if not (isinstance(c, dict) and set(c) == {"text"})]
+        return {"text": text, "other": repr(others) if others else None, "structured": result.get("structuredContent")}
 
     return md.version("strands-agents"), call, lambda: asyncio.to_thread(client.stop, None, None, None)
 
