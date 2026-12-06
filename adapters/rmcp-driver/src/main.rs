@@ -4,9 +4,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rmcp::{
-    ServiceExt,
-    model::{CallToolRequest, CallToolRequestParams, ClientRequest, GetPromptRequestParams, ReadResourceRequestParams, ServerResult},
-    service::PeerRequestOptions,
+    ClientHandler, RoleClient, ServiceExt,
+    model::{
+        CallToolRequest, CallToolRequestParams, ClientRequest, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam,
+        ServerNotification, ServerResult, SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
+    },
+    service::{NotificationContext, PeerRequestOptions},
     transport::TokioChildProcess,
 };
 use serde_json::{Value, json};
@@ -20,18 +23,34 @@ async fn out(stdout: &Arc<Mutex<tokio::io::Stdout>>, v: Value) {
     let _ = s.flush().await;
 }
 
+// subscribe scenario: rmcp's resource callbacks report to the runner as {"event": {...}} lines.
+struct Lab(Arc<Mutex<tokio::io::Stdout>>);
+
+impl ClientHandler for Lab {
+    async fn on_resource_updated(&self, params: ResourceUpdatedNotificationParam, _: NotificationContext<RoleClient>) {
+        out(&self.0, json!({"event": {"kind": "updated", "uri": params.uri}})).await;
+    }
+    async fn on_resource_list_changed(&self, _: NotificationContext<RoleClient>) {
+        out(&self.0, json!({"event": {"kind": "list_changed"}})).await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cmd_line: Vec<String> = serde_json::from_str(&std::env::args().nth(1).expect("server command"))?;
     let mut cmd = Command::new(&cmd_line[0]);
     cmd.args(&cmd_line[1..]).stderr(std::process::Stdio::null());
-    let client = Arc::new(().serve(TokioChildProcess::new(cmd)?).await?);
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
+    let client = Arc::new(Lab(stdout.clone()).serve(TokioChildProcess::new(cmd)?).await?);
+    // On 2026-07-28 a subscription is a Peer::listen stream (its notifications skip ClientHandler); dropping the
+    // sender cancels it. On 2025-era connections it is resources/subscribe + resources/unsubscribe.
+    let modern = client.peer_info().is_some_and(|i| i.protocol_version == ProtocolVersion::V_2026_07_28);
+    let listen_stop: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> = Arc::new(Mutex::new(None));
     // timeoutcancel scenario: rmcp's own per-request timeout (PeerRequestOptions::with_timeout).
     let timeout = std::env::var("SEAMS_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()).map(std::time::Duration::from_millis);
     // maxtimeout scenario: reset the timeout on progress (opt-in; max_total_timeout left at its default, none).
     let reset_on_progress = std::env::var("SEAMS_PROGRESS_RESET").is_ok();
-    out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read"]})).await;
+    out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe"]})).await;
 
     let mut tasks: HashMap<u64, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -66,11 +85,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             // The prompts/resources API: list_all_* follow nextCursor; get/read by name or URI.
             Some("extra") => {
-                let (client, stdout) = (client.clone(), stdout.clone());
+                let (client, stdout, listen_stop) = (client.clone(), stdout.clone(), listen_stop.clone());
                 let arg = msg["arg"].as_str().unwrap_or("").to_string();
                 let method = msg["method"].as_str().unwrap_or("").to_string();
                 tokio::spawn(async move {
+                    #[allow(deprecated)]
                     let result = match method.as_str() {
+                        "resources.subscribe" if modern => {
+                            let filter = SubscriptionFilter::builder().resource_subscription(arg).resources_list_changed().build();
+                            match client.listen(filter).await {
+                                Ok(mut sub) => {
+                                    let (tx, mut rx) = tokio::sync::oneshot::channel();
+                                    *listen_stop.lock().await = Some(tx);
+                                    let stdout = stdout.clone();
+                                    tokio::spawn(async move {
+                                        loop {
+                                            tokio::select! {
+                                                _ = &mut rx => { let _ = sub.cancel().await; break; }
+                                                n = sub.next() => match n {
+                                                    Ok(Some(ServerNotification::ResourceUpdatedNotification(u))) => out(&stdout, json!({"event": {"kind": "updated", "uri": u.params.uri}})).await,
+                                                    Ok(Some(ServerNotification::ResourceListChangedNotification(_))) => out(&stdout, json!({"event": {"kind": "list_changed"}})).await,
+                                                    Ok(Some(_)) => {}
+                                                    _ => break,
+                                                },
+                                            }
+                                        }
+                                    });
+                                    Ok(json!({}))
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
+                        "resources.unsubscribe" if modern => {
+                            listen_stop.lock().await.take().map(|tx| tx.send(()));
+                            Ok(json!({}))
+                        }
+                        "resources.subscribe" => client.subscribe(SubscribeRequestParams::new(arg)).await.map(|_| json!({})),
+                        "resources.unsubscribe" => client.unsubscribe(UnsubscribeRequestParams::new(arg)).await.map(|_| json!({})),
                         "prompts.list" => client.list_all_prompts().await.map(|v| json!(v)),
                         "prompts.get" => client.get_prompt(GetPromptRequestParams::new(arg)).await.map(|v| json!(v)),
                         "resources.list" => client.list_all_resources().await.map(|v| json!(v)),

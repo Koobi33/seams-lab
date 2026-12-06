@@ -38,8 +38,17 @@ async function listFiles(dir: string): Promise<string[]> {
 const ignoreCancel = new Set<unknown>();
 
 let lateTool: unknown;
+// subscribe scenario (SEAMS_SUBSCRIBE=1): lab://counter with resources.subscribe. Module-level so the HTTP server's
+// per-request instances share it; `notifier` is the HTTP handler's subscriptions/listen bus (2026-07-28 over HTTP).
+const SUBSCRIBE = process.env.SEAMS_SUBSCRIBE === '1';
+let counter = 0;
+let extras = 0;
+let notifier: { resourceUpdated(uri: string): void; resourcesChanged(): void } | undefined;
 const buildServer = (): McpServer => {
-    const server = new McpServer({ name: 'seams-lab', version: '0.1.0' }, { capabilities: { tools: {}, logging: {} } });
+    const server = new McpServer(
+        { name: 'seams-lab', version: '0.1.0' },
+        { capabilities: { tools: {}, logging: {}, ...(SUBSCRIBE && { resources: { subscribe: true, listChanged: true } }) } }
+    );
     const lowLevel = server.server as unknown as { setNotificationHandler: Function; _oncancel(n: unknown): Promise<void> };
     lowLevel.setNotificationHandler('notifications/cancelled', (n: { params: { requestId?: unknown } }) =>
         ignoreCancel.has(n.params.requestId) ? event(`cancel ignored for ${JSON.stringify(n.params.requestId)}`) : lowLevel._oncancel(n)
@@ -188,6 +197,47 @@ const buildServer = (): McpServer => {
         return text('stray progress sent');
     });
 
+    // subscribe scenario. 2025-11-25 server/resources#subscriptions: the client sends resources/subscribe, the server
+    // sends notifications/resources/updated until resources/unsubscribe. 2026-07-28 replaces both with a
+    // subscriptions/listen stream; serveStdio and createMcpHandler filter change notifications by that stream's filter.
+    if (SUBSCRIBE) {
+        const subscribed = new Set<string>();
+        const modern = () => server.server.getNegotiatedProtocolVersion() === '2026-07-28';
+        const counterRes = (uri: URL) => ({ contents: [{ uri: uri.href, mimeType: 'text/plain', text: `counter=${counter}` }] });
+        server.registerResource('counter', 'lab://counter', { mimeType: 'text/plain' }, counterRes);
+        const extra = (n: number) => server.registerResource(`extra-${n}`, `lab://extra-${n}`, { mimeType: 'text/plain' }, uri => ({ contents: [{ uri: uri.href, text: 'extra' }] }));
+        for (let n = 1; n <= extras; n++) extra(n);
+        server.server.setRequestHandler('resources/subscribe', async req => (subscribed.add(req.params.uri), {}));
+        server.server.setRequestHandler('resources/unsubscribe', async req => (subscribed.delete(req.params.uri), {}));
+        // listChanged is nullish: some adapters send null for an omitted optional argument.
+        server.registerTool(
+            'bump_counter',
+            { description: 'Increment lab://counter `times` times, one resources/updated each; listChanged adds lab://extra', inputSchema: z.object({ times: z.number().int().min(0).max(10), listChanged: z.boolean().nullish() }) },
+            async ({ times, listChanged }) => {
+                const sent: string[] = [];
+                for (let i = 0; i < times; i++) {
+                    counter++;
+                    // Legacy: honour resources/subscribe like a real server. Modern: the listen router filters.
+                    if (modern() && notifier) notifier.resourceUpdated('lab://counter');
+                    else if (modern() || subscribed.has('lab://counter')) await server.server.sendResourceUpdated({ uri: 'lab://counter' });
+                    else {
+                        sent.push('skipped');
+                        continue;
+                    }
+                    sent.push('sent');
+                    await new Promise(r => setTimeout(r, 50));
+                }
+                if (listChanged) {
+                    // registerResource on a connected instance sends list_changed itself (stdio, legacy HTTP session).
+                    extra(++extras);
+                    if (modern() && notifier) notifier.resourcesChanged();
+                }
+                event(`bump_counter pid=${process.pid} counter=${counter} updated=${sent.join(',') || 'none'}${listChanged ? ` list_changed lab://extra-${extras}` : ''}`);
+                return text(`counter=${counter}`);
+            }
+        );
+    }
+
     // Probe tools for seams scenarios (agent/seams-probe.ts).
     server.registerTool(
         'big_output',
@@ -299,6 +349,8 @@ const logRecv = (tag: number, m: unknown) => {
     // The 2026-07-28 era opens with server/discover instead of initialize.
     if (msg.method === 'initialize' || msg.method === 'server/discover') event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)}`);
     else if (msg.method === 'tools/call') event(`recv pid=${tag} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
+    // subscribe scenario: what the client does about resources, on the wire.
+    else if (/^(resources\/|subscriptions\/listen$)/.test(msg.method ?? '')) event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)} ${JSON.stringify({ ...msg.params, _meta: undefined }).slice(0, 160)}`);
     else if (msg.method === 'notifications/cancelled') event(`recv pid=${tag} cancelled requestId=${JSON.stringify(msg.params?.requestId)} reason=${JSON.stringify(msg.params?.reason ?? null)}`);
 };
 
@@ -309,6 +361,7 @@ if (args.includes('--http')) {
     // instance that runs the call (the default per-request legacy serving can't). Routing per isLegacyRequest's docs.
     const stateful = args.includes('--stateful');
     const handler = createMcpHandler(buildServer, stateful ? { legacy: 'reject' } : {});
+    notifier = handler.notify;
     const sessions = new Map<string, { transport: WebStandardStreamableHTTPServerTransport; n: number }>();
     let sessionCount = 0;
     const legacy = async (req: Request, body: unknown) => {
@@ -364,7 +417,9 @@ if (args.includes('--http')) {
     );
 } else {
     const wire = new StdioServerTransport();
-    void serveStdio(buildServer, { transport: wire });
+    // SEAMS_LEGACY_ONLY=1: a hand-wired 2025-era server (no server/discover), like most servers in the wild.
+    if (process.env.SEAMS_LEGACY_ONLY === '1') await buildServer().connect(wire);
+    else void serveStdio(buildServer, { transport: wire });
     const onmessage = wire.onmessage!;
     wire.onmessage = (m, extra) => (logRecv(process.pid, m), onmessage(m, extra));
     console.error('[server] serving over stdio');

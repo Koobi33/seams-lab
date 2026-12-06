@@ -16,8 +16,11 @@ export type Client = {
     unsupported?: string[];
     // pagingprompts/pagingresources: the client's own public prompts/resources API, where it has one.
     extra?: Partial<Record<Extra, (arg?: string) => Promise<unknown>>>;
+    // subscribe scenario: what the client's own callbacks saw (resources/updated, resources/list_changed).
+    events?: SubEvent[];
 };
-export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read';
+export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read' | 'resources.subscribe' | 'resources.unsubscribe';
+export type SubEvent = { kind: 'updated' | 'list_changed'; uri?: string };
 export type Result = {
     client: string;
     clientVersion: string;
@@ -58,16 +61,18 @@ async function driverClient(command: string, args: string[], env: Record<string,
     const lines = createInterface({ input: proc.stdout! });
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
     let ready: (v: { version: string; extras: Extra[] }) => void;
+    const events: SubEvent[] = [];
     let failStart: (e: Error) => void;
     const started = new Promise<{ version: string; extras: Extra[] }>((res, rej) => ((ready = res), (failStart = rej)));
     lines.on('line', line => {
-        let msg: { ready?: boolean; version?: string; extras?: Extra[]; id?: number; ok?: unknown; error?: string; kind?: string };
+        let msg: { ready?: boolean; version?: string; extras?: Extra[]; id?: number; ok?: unknown; error?: string; kind?: string; event?: SubEvent };
         try {
             msg = JSON.parse(line);
         } catch {
             return; // a library printed to stdout
         }
         if (msg.ready) return ready({ version: msg.version ?? 'unknown', extras: msg.extras ?? [] });
+        if (msg.event) return void events.push(msg.event); // {"event": {"kind": "updated", "uri": "..."}} from the client's callback
         const p = pending.get(msg.id!);
         if (!p) return;
         pending.delete(msg.id!);
@@ -90,6 +95,7 @@ async function driverClient(command: string, args: string[], env: Record<string,
         });
     return {
         version,
+        ...(extras.includes('resources.subscribe') && { events }),
         // Driver ops for the client's prompts/resources API: {"op": "extra", "method": "prompts.get", "arg": "..."}.
         extra: Object.fromEntries(extras.map(method => [method, (arg?: string) => request({ op: 'extra', method, arg })])),
         call: (name, callArgs, options) =>
@@ -176,6 +182,12 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const client = MCPClient.fromDict({ mcpServers: { lab } });
         const session = await client.createSession('lab');
         const known = new Set(session.connector.tools.map(t => t.name));
+        // subscribe: subscribeToResource/unsubscribeFromResource, updates through onNotification.
+        const events: SubEvent[] = [];
+        session.connector.onNotification((n: { method: string; params?: { uri?: string } }) => {
+            if (n.method === 'notifications/resources/updated') events.push({ kind: 'updated', uri: n.params?.uri });
+            if (n.method === 'notifications/resources/list_changed') events.push({ kind: 'list_changed' });
+        });
         return {
             // ESM-only exports: require.resolve can't find it, so read package.json directly.
             version: JSON.parse(readFileSync(path.join(ROOT, 'node_modules/@mcp-use/client/package.json'), 'utf8')).version,
@@ -188,8 +200,11 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 'prompts.get': name => session.connector.getPrompt(name!, {}),
                 'resources.list': () => session.connector.listAllResources(),
                 'resources.templates': () => session.connector.listResourceTemplates(),
-                'resources.read': uri => session.connector.readResource(uri!)
+                'resources.read': uri => session.connector.readResource(uri!),
+                'resources.subscribe': uri => session.subscribeToResource(uri!),
+                'resources.unsubscribe': uri => session.unsubscribeFromResource(uri!)
             },
+            events,
             close: () => client.closeAllSessions()
         };
     },
@@ -231,17 +246,26 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const { MultiServerMCPClient } = await import('@langchain/mcp-adapters');
         const lab = target?.url ? { transport: 'http' as const, url: target.url } : { transport: 'stdio' as const, ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' as const };
         // maxtimeout: onProgress is the only progress option; it adds a progressToken.
-        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }) } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        // subscribe: resourceSubscriptions is connection config (subscribed at connect, no unsubscribe API).
+        const events: SubEvent[] = [];
+        const subscribe = env.SEAMS_SUBSCRIBE && {
+            resourceSubscriptions: ['lab://counter'],
+            onResourcesUpdated: (r: { uri: string }) => void events.push({ kind: 'updated', uri: r.uri }),
+            onResourcesListChanged: () => void events.push({ kind: 'list_changed' })
+        };
+        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }), ...subscribe } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries((await client.getTools()).map(t => [t.name.replace(/^lab__?/, ''), t]));
         return {
             version: versionOf('@langchain/mcp-adapters'),
             call: (name, args, options) =>
                 tools[name].invoke({ type: 'tool_call', id: `tc-${name}`, name: tools[name].name, args }, { signal: options?.signal } as never),
             // No prompts API in @langchain/mcp-adapters.
+            ...(subscribe && { events }),
             extra: {
                 'resources.list': () => client.listResources('lab'),
                 'resources.templates': () => client.listResourceTemplates('lab'),
-                'resources.read': uri => client.readResource('lab', uri!)
+                'resources.read': uri => client.readResource('lab', uri!),
+                ...(subscribe && { 'resources.subscribe': async () => {} })
             },
             close: () => client.close()
         };
@@ -250,10 +274,18 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const { MCPClient } = await import('@mastra/mcp');
         const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
+        const mastraEvents: SubEvent[] = [];
         return {
             version: versionOf('@mastra/mcp'),
             call: (name, args, options) => tools[name].execute(args, { abortSignal: options?.signal }),
+            events: mastraEvents,
             extra: {
+                'resources.subscribe': async uri => {
+                    await mcp.resources.onUpdated('lab', (p: { uri: string }) => void mastraEvents.push({ kind: 'updated', uri: p.uri }));
+                    await mcp.resources.onListChanged('lab', () => void mastraEvents.push({ kind: 'list_changed' }));
+                    return mcp.resources.subscribe('lab', uri!);
+                },
+                'resources.unsubscribe': uri => mcp.resources.unsubscribe('lab', uri!),
                 'prompts.list': () => mcp.prompts.list(),
                 'prompts.get': name => mcp.prompts.get({ serverName: 'lab', name: name! }),
                 'resources.list': () => mcp.resources.list(),
@@ -326,7 +358,11 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         if (env.SEAMS_TIMEOUT_MS) cfg.timeout = Number(env.SEAMS_TIMEOUT_MS); // the "timeout" key of an mcpServers entry
         const ctx = { sanitizationConfig: {}, emitMcpDiagnostic: () => {}, isTrustedFolder: () => true };
         const workspace = new core.WorkspaceContext(process.cwd());
-        const mcp = await core.connectToMcpServer('0.0.0', 'lab', cfg, false, workspace, ctx);
+        // subscribe: the CLI's McpClient wraps the same connection and registers the list_changed handlers
+        // (resources/list_changed -> refreshResources). Gemini CLI has no resources/subscribe.
+        const managed = env.SEAMS_SUBSCRIBE ? new core.McpClient('lab', cfg, workspace, ctx, false, '0.0.0') : undefined;
+        if (managed) await managed.connect();
+        const mcp = managed ? managed.client : await core.connectToMcpServer('0.0.0', 'lab', cfg, false, workspace, ctx);
         const bus = new core.MessageBus(new core.PolicyEngine(), false, true);
         const tools = Object.fromEntries((await core.discoverTools('lab', cfg, mcp, ctx, bus)).map((t: any) => [t.serverToolName ?? t.name, t]));
         return {
@@ -349,7 +385,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                     return mcp.readResource({ uri: uri! });
                 }
             },
-            close: () => mcp.close()
+            close: () => (managed ? managed.disconnect() : mcp.close())
         };
     },
     'mcp-sdk': async (env, target) => {
@@ -360,8 +396,15 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
             await client.connect(new StreamableHTTPClientTransport(new URL(target.url)));
         } else await client.connect(new StdioClientTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }));
+        // subscribe: resources/subscribe on a 2025-era connection, a subscriptions/listen stream on 2026-07-28.
+        const events: SubEvent[] = [];
+        client.setNotificationHandler('notifications/resources/updated', n => void events.push({ kind: 'updated', uri: n.params.uri }));
+        client.setNotificationHandler('notifications/resources/list_changed', () => void events.push({ kind: 'list_changed' }));
+        let listen: { close(): Promise<void> } | undefined;
+        const modern = () => client.getProtocolEra() === 'modern';
         return {
             version: versionOf('@modelcontextprotocol/client'),
+            events,
             call: (name, args, options) => client.callTool({ name, arguments: args }, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }), ...(env.SEAMS_PROGRESS_RESET && { resetTimeoutOnProgress: true, onprogress: () => {} }) }),
             // v2: list* without a cursor follows nextCursor to the end.
             extra: {
@@ -369,7 +412,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 'prompts.get': name => client.getPrompt({ name: name! }),
                 'resources.list': () => client.listResources(),
                 'resources.templates': () => client.listResourceTemplates(),
-                'resources.read': uri => client.readResource({ uri: uri! })
+                'resources.read': uri => client.readResource({ uri: uri! }),
+                'resources.subscribe': async uri => (modern() ? (listen = await client.listen({ resourceSubscriptions: [uri!], resourcesListChanged: true })) : client.subscribeResource({ uri: uri! })),
+                'resources.unsubscribe': async uri => (modern() ? listen?.close() : client.unsubscribeResource({ uri: uri! }))
             },
             close: () => client.close()
         };
@@ -485,6 +530,8 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     const timeoutEnv = scenario === 'timeoutcancel' || scenario === 'maxtimeout' ? { SEAMS_TIMEOUT_MS: process.env.SEAMS_TIMEOUT_MS ?? '2000' } : {};
     // maxtimeout: adapters turn on reset-on-progress where the client has it as an option.
     if (scenario === 'maxtimeout') Object.assign(timeoutEnv, { SEAMS_PROGRESS_RESET: '1' });
+    // subscribe: the stdio server gets lab://counter and resources.subscribe; adapters wire their update callbacks.
+    if (scenario === 'subscribe') Object.assign(timeoutEnv, { SEAMS_SUBSCRIBE: '1' });
     const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
     try {
@@ -683,6 +730,72 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
                 process.off('unhandledRejection', onNoise);
                 process.off('uncaughtException', onNoise);
             }
+        }
+        if (scenario === 'subscribe') {
+            // Spec 2025-11-25 server/resources#subscriptions: with resources.subscribe the client sends resources/subscribe,
+            // the server sends notifications/resources/updated, the client MAY re-read; resources/unsubscribe stops them.
+            // list_changed: the client SHOULD treat its resource list as stale. 2026-07-28 moves both onto one
+            // subscriptions/listen stream (filter resourceSubscriptions / resourcesListChanged); a modern-era client
+            // is judged by that, not by resources/subscribe. Everything goes through the client's own public API.
+            const URI = 'lab://counter';
+            const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+            const wait = (ms: number) => new Promise(res => setTimeout(res, ms));
+            const ex = client.extra ?? {};
+            const events = client.events ?? [];
+            const updates = () => events.filter(e => e.kind === 'updated' && e.uri === URI).length;
+            const changes = () => events.filter(e => e.kind === 'list_changed').length;
+            const bump = (times: number, listChanged = false) => settle(client.call('bump_counter', { times, ...(listChanged && { listChanged }) }), 20_000);
+            const counterOf = (r: Settled | undefined) => Number(/counter=(\d+)/.exec(JSON.stringify(r?.state === 'resolved' ? r.value : ''))?.[1]);
+            const short = (r: Settled) => (r.state === 'rejected' ? `fails: ${r.error.slice(0, 70)}` : r.state);
+            const era = () => {
+                const s = readServer();
+                return /version=(\S+)/.exec(s.find(l => l.startsWith('initialized')) ?? '')?.[1] ?? (s.some(l => /server\/discover|subscriptions\/listen/.test(l)) ? '2026-07-28' : 'unknown');
+            };
+            // list_changed: the client's own callback, a resources/list it sends by itself, and its list API afterwards
+            // (listed once first, so a caching client has something to invalidate; matched on "extra-N"/"extra_N":
+            // some list APIs return names, not URIs). Run before the test subscribes (the client's own wiring) and after.
+            const listChanged = async () => {
+                if (ex['resources.list']) await settle(ex['resources.list'](), 15_000);
+                const mark = readServer().length;
+                const [before, b] = [changes(), await bump(0, true)];
+                await wait(1500);
+                const extra = /list_changed (lab:\/\/extra-\d+)/.exec(readServer().slice(mark).join('\n'))?.[1];
+                const relisted = readServer().slice(mark).some(l => / resources\/list /.test(l));
+                const listed = ex['resources.list'] && extra ? await settle(ex['resources.list'](), 15_000) : undefined;
+                const listText = JSON.stringify(listed?.state === 'resolved' ? listed.value : '');
+                // A client that spawns a server per call (litellm, llamaindex) loses the server's state: not a stale cache.
+                const pids = new Set(readServer().filter(l => l.startsWith('recv ') && !/server\/discover/.test(l)).map(l => /pid=(\d+)/.exec(l)?.[1]));
+                const fresh = listed && (listed.state !== 'resolved' ? short(listed) : !/\bcounter\b/.test(listText) ? `list API unusable (${listText.slice(0, 50)})` : new RegExp(`extra[-_]${extra!.split('-').pop()}(?!\\d)`).test(listText) ? 'list fresh' : pids.size > 1 ? 'new server per call' : 'list stale');
+                const cb = client.events ? (changes() > before ? 'callback' : 'no callback') : '';
+                return { b, text: [cb, relisted ? 're-lists' : '', fresh ?? ''].filter(Boolean).join(', ') || 'nothing', listed };
+            };
+            const lc0 = await listChanged();
+            if (!ex['resources.subscribe']) return { ...base, outcome: `no subscription API; list_changed: ${lc0.text}; era ${era()}`, durationMs: lc0.b.durationMs, detail: { listChanged: lc0, server: readServer() } };
+            const sub = await settle(ex['resources.subscribe'](URI), 15_000);
+            await wait(300); // some clients return from subscribe before the listen stream is acknowledged
+            const b3 = await bump(3);
+            await wait(700);
+            const got = updates();
+            const reread = ex['resources.read'] ? await settle(ex['resources.read'](URI), 15_000) : undefined;
+            const want = counterOf(b3);
+            const reRead = !reread ? 'no read API' : reread.state !== 'resolved' ? `re-read ${short(reread)}` : counterOf(reread) === want ? 're-read new value' : `re-read stale (${counterOf(reread)} vs ${want})`;
+            const lc = await listChanged();
+            let unsub: Settled | undefined;
+            let after = 0;
+            if (ex['resources.unsubscribe']) {
+                unsub = await settle(ex['resources.unsubscribe'](URI), 15_000);
+                const n = updates();
+                await bump(2);
+                await wait(700);
+                after = updates() - n;
+            }
+            const server = readServer();
+            const sent = /updated=(\S+)/.exec(server.find(l => l.startsWith('bump_counter') && /counter=\d+ updated=(sent|skipped)/.test(l)) ?? '')?.[1];
+            const unsubText = !unsub ? 'no unsubscribe API' : unsub.state !== 'resolved' ? `unsubscribe ${short(unsub)}` : after ? `${after} updates after unsubscribe` : 'quiet after unsubscribe';
+            const subText = sub.state === 'resolved' ? '' : `subscribe ${short(sub)}; `;
+            const lcText = lc0.text === lc.text ? lc.text : `${lc0.text}, subscribed: ${lc.text}`;
+            const outcome = `${subText}updates ${got}/3${sent && sent !== 'sent,sent,sent' ? ` (server: ${sent})` : ''}; ${reRead}; list_changed: ${lcText}; ${unsubText}; era ${era()}`;
+            return { ...base, outcome, durationMs: b3.durationMs, detail: { listChanged0: lc0, sub, b3, reread, listChanged: lc, unsub, after, events, server } };
         }
         if (scenario === 'cancelhygiene') {
             // Cancellation rules (spec 2025-11-25): never cancel initialize or a request that already finished; after an

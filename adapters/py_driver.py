@@ -28,14 +28,64 @@ def out(obj):
     sys.stdout.flush()
 
 
+class Subs:
+    """subscribe scenario, for frameworks that take a message_handler and expose the session.
+
+    Updates reach the runner as {"event": ...} lines. The subscription is resources/subscribe on a 2025-era
+    session and a subscriptions/listen stream on 2026-07-28 (mcp 2.x tees its events to message_handler);
+    the stream is held in its own task so unsubscribe can end it from another one.
+    """
+
+    def __init__(self):
+        self.stop = None
+
+    async def handler(self, message):
+        root = getattr(message, "root", message)
+        method = getattr(root, "method", None)
+        if method == "notifications/resources/updated":
+            out({"event": {"kind": "updated", "uri": str(root.params.uri)}})
+        elif method == "notifications/resources/list_changed":
+            out({"event": {"kind": "list_changed"}})
+
+    async def subscribe(self, session, uri):
+        if getattr(session, "protocol_version", None) != "2026-07-28":
+            return await session.subscribe_resource(uri)
+        from mcp.client.subscriptions import listen
+
+        ready, self.stop = asyncio.get_running_loop().create_future(), asyncio.Event()
+
+        async def hold():
+            try:
+                async with listen(session, resource_subscriptions=[uri], resources_list_changed=True):
+                    ready.set_result({})
+                    await self.stop.wait()
+            except BaseException as e:
+                if not ready.done():
+                    ready.set_exception(e)
+
+        self.task = asyncio.create_task(hold())
+        return await ready
+
+    async def unsubscribe(self, session, uri):
+        if self.stop is None:
+            return await session.unsubscribe_resource(uri)
+        self.stop.set()
+        await self.task
+        return {}
+
+    def extras(self, session):
+        return {"resources.subscribe": lambda uri: self.subscribe(session(), uri), "resources.unsubscribe": lambda uri: self.unsubscribe(session(), uri)}
+
+
 async def open_pydantic_ai():
     from fastmcp.client.transports import StdioTransport
     from pydantic_ai.mcp import MCPToolset
 
+    subs = Subs()
     if isinstance(server_cmd, dict):
-        toolset = MCPToolset(server_cmd["url"], **opt("read_timeout"))
+        toolset = MCPToolset(server_cmd["url"], message_handler=subs.handler, **opt("read_timeout"))
     else:
-        toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True), **opt("read_timeout"))
+        toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True), message_handler=subs.handler, **opt("read_timeout"))
     await toolset.__aenter__()
 
     async def call(name, args):
@@ -47,6 +97,8 @@ async def open_pydantic_ai():
         "resources.list": toolset.list_resources,
         "resources.templates": toolset.list_resource_templates,
         "resources.read": toolset.read_resource,
+        # The toolset's own FastMCP client (MCPToolset.client) carries the session.
+        **subs.extras(lambda: toolset.client.session),
     }
     return md.version("pydantic-ai-slim"), call, lambda: toolset.__aexit__(None, None, None), extras
 
@@ -56,10 +108,11 @@ async def open_openai_agents():
     from agents.run_context import RunContextWrapper
     from agents.tool_context import ToolContext
 
+    subs = Subs()
     if isinstance(server_cmd, dict):
-        server = MCPServerStreamableHttp({"url": server_cmd["url"]}, name="lab", **opt("client_session_timeout_seconds"))
+        server = MCPServerStreamableHttp({"url": server_cmd["url"]}, name="lab", message_handler=subs.handler, **opt("client_session_timeout_seconds"))
     else:
-        server = MCPServerStdio({"command": server_cmd[0], "args": server_cmd[1:], "env": env}, name="lab", **opt("client_session_timeout_seconds"))
+        server = MCPServerStdio({"command": server_cmd[0], "args": server_cmd[1:], "env": env}, name="lab", message_handler=subs.handler, **opt("client_session_timeout_seconds"))
     await server.connect()
     tools = {t.name: t for t in await MCPUtil.get_function_tools(server, convert_schemas_to_strict=False, run_context=RunContextWrapper(None), agent=None)}
 
@@ -78,6 +131,8 @@ async def open_openai_agents():
         "resources.list": server.list_resources,
         "resources.templates": server.list_resource_templates,
         "resources.read": server.read_resource,
+        # MCPServer.session is the connected ClientSession.
+        **subs.extras(lambda: server.session),
     }
     return md.version("openai-agents"), call, server.cleanup, extras
 
@@ -426,7 +481,8 @@ async def open_mcp_use():
     from mcp_use.agents.adapters import LangChainAdapter
 
     lab = {"url": server_cmd["url"]} if isinstance(server_cmd, dict) else {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
-    client = MCPClient.from_dict({"mcpServers": {"lab": lab}})
+    subs = Subs()
+    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler)
     tools = {t.name: t for t in await LangChainAdapter().create_tools(client)}
 
     async def call(name, args):
@@ -451,6 +507,8 @@ async def open_mcp_use():
         "prompts.get": lambda name: use("prompts", name, {}),
         "resources.list": lambda: as_tools("resources"),
         "resources.read": lambda uri: use("resources", uri.removeprefix("lab://"), {"uri": uri}),
+        # MCPClient takes a message_handler; the session's connector holds the ClientSession.
+        **subs.extras(lambda: client.get_session("lab").connector.client_session),
     }
     return md.version("mcp-use"), call, client.close_all_sessions, extras
 

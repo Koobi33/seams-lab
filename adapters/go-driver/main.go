@@ -52,7 +52,15 @@ func main() {
 		}
 		transport = &mcp.CommandTransport{Command: exec.Command(cmdLine[0], cmdLine[1:]...)}
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "seams-lab", Version: "0.1.0"}, nil)
+	// subscribe scenario: the SDK's resource callbacks report to the runner as {"event": {...}} lines.
+	client := mcp.NewClient(&mcp.Implementation{Name: "seams-lab", Version: "0.1.0"}, &mcp.ClientOptions{
+		ResourceUpdatedHandler: func(_ context.Context, req *mcp.ResourceUpdatedNotificationRequest) {
+			out(map[string]any{"event": map[string]any{"kind": "updated", "uri": req.Params.URI}})
+		},
+		ResourceListChangedHandler: func(context.Context, *mcp.ResourceListChangedRequest) {
+			out(map[string]any{"event": map[string]any{"kind": "list_changed"}})
+		},
+	})
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -71,7 +79,7 @@ func main() {
 	if ms, err := strconv.Atoi(os.Getenv("SEAMS_TIMEOUT_MS")); err == nil {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
-	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read"}})
+	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe"}})
 
 	var mu sync.Mutex
 	cancels := map[int]context.CancelFunc{}
@@ -159,6 +167,10 @@ func extra(ctx context.Context, s *mcp.ClientSession, method, arg string) (any, 
 		return all(s.ResourceTemplates(ctx, nil))
 	case "resources.read":
 		return s.ReadResource(ctx, &mcp.ReadResourceParams{URI: arg})
+	case "resources.subscribe":
+		return struct{}{}, s.Subscribe(ctx, &mcp.SubscribeParams{URI: arg})
+	case "resources.unsubscribe":
+		return struct{}{}, s.Unsubscribe(ctx, &mcp.UnsubscribeParams{URI: arg})
 	}
 	return nil, fmt.Errorf("unknown extra %q", method)
 }
