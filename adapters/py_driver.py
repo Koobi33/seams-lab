@@ -381,8 +381,29 @@ async def open_mcp_use():
     return md.version("mcp-use"), call, client.close_all_sessions
 
 
+async def open_agentscope():
+    # AgentScope 2.x: one MCPClient, stateful for stdio (required) and here for HTTP too; MCPTool is what the agent's Toolkit runs.
+    from agentscope.mcp import HttpMCPConfig, MCPClient, StdioMCPConfig
+    from agentscope.message import ToolResultState
+
+    if isinstance(server_cmd, dict):
+        config = HttpMCPConfig(url=server_cmd["url"])
+    else:
+        config = StdioMCPConfig(command=server_cmd[0], args=server_cmd[1:], env=env)
+    client = MCPClient(name="lab", is_stateful=True, mcp_config=config, **opt("execution_timeout"))
+    await client.connect()
+    tools = {t._tool.name: t for t in await client.list_tools()}
+
+    async def call(name, args):
+        chunk = await tools[name](**args)
+        content = [b.model_dump(mode="json") for b in chunk.content]
+        return {"status": "error", "content": content} if chunk.state == ToolResultState.ERROR else {"content": content}
+
+    return md.version("agentscope"), call, client.close
+
+
 async def main():
-    version, call, close = await {"langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
+    version, call, close = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 

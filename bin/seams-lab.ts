@@ -103,7 +103,7 @@ const PY = process.env.SEAMS_PY ?? (existsSync(path.join(ROOT, '.venv-py/bin/pyt
 // CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), so it gets its own venv when present.
 // Some clients need their own venv: CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), and
 // smolagents 1.26 (mcpadapt) breaks with mcp 2.x until the fix on main ships.
-const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands', camel: '.venv-camel', 'langchain-py': '.venv-lcpy', 'mcp-use': '.venv-mcpuse' };
+const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands', camel: '.venv-camel', 'langchain-py': '.venv-lcpy', 'mcp-use': '.venv-mcpuse', agentscope: '.venv-agentscope' };
 const pyFor = (name: string) => {
     const own = OWN_VENV[name] && path.join(ROOT, OWN_VENV[name], 'bin/python');
     return process.env.SEAMS_PY ?? (own && existsSync(own) ? own : PY);
@@ -150,6 +150,28 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     'langchain-py': pyDriver('langchain-py'),
     // mcp-use: the agent path calls tools without a timeout.
     'mcp-use': async (env, target) => ({ ...(await pyDriver('mcp-use')(env, target)), unsupported: ['timeout'] }),
+    // AgentScope 2.x MCPClient (stateful; stdio must be stateful).
+    agentscope: pyDriver('agentscope'),
+    // mcp-use TypeScript v2 (@mcp-use/client, on TS SDK v2). Tools come from the catalog cached at initialize, as
+    // MCPAgent's NativeAdapter sees them; the call goes through connector.callTool with the client's public options
+    // (MCPAgent itself passes none: no signal, no timeout).
+    'mcp-use-ts': async (env, target) => {
+        process.env.MCP_USE_ANONYMIZED_TELEMETRY = 'false';
+        const { MCPClient } = await import('@mcp-use/client');
+        const lab = target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' };
+        const client = MCPClient.fromDict({ mcpServers: { lab } });
+        const session = await client.createSession('lab');
+        const known = new Set(session.connector.tools.map(t => t.name));
+        return {
+            // ESM-only exports: require.resolve can't find it, so read package.json directly.
+            version: JSON.parse(readFileSync(path.join(ROOT, 'node_modules/@mcp-use/client/package.json'), 'utf8')).version,
+            call: async (name, args, options) => {
+                if (!known.has(name)) throw new Error(`Unknown tool: ${name}`); // what NativeAdapter's dispatcher throws
+                return session.connector.callTool(name, args, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+            },
+            close: () => client.closeAllSessions()
+        };
+    },
     // OpenHands SDK calls tools synchronously; a call can't be cancelled from outside.
     openhands: async (env, target) => ({ ...(await pyDriver('openhands')(env, target)), unsupported: ['cancel'] }),
     'semantic-kernel': pyDriver('semantic-kernel'),
