@@ -21,3 +21,4 @@ tasks-server.log
 .venv-mcpuse/
 adapters/go-driver/go-driver
 .venv-agentscope/
+.venv-llama/
