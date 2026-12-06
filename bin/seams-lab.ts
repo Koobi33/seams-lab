@@ -403,6 +403,13 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const block = await one('future_block');
             return { ...base, outcome: `extra fields: ${fields.verdict}; unknown block: ${block.verdict}`, durationMs: fields.r.durationMs + block.r.durationMs, detail: { fields: fields.r, block: block.r } };
         }
+        if (scenario === 'embedded') {
+            // An embedded text resource next to a text block: does the resource text reach the caller?
+            const r = await settle(client.call('read_doc', {}), Math.min(capMs, 30_000));
+            const t = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');
+            const outcome = r.state !== 'resolved' ? describe(r) : /Hold the button/.test(t) ? 'resource text reaches caller' : 'resource text lost';
+            return { ...base, outcome, durationMs: r.durationMs, detail: r };
+        }
         if (scenario === 'media') {
             // Text + image + resource_link (2025-06-18) in one result: what reaches the caller?
             const r = await settle(client.call('media', {}), Math.min(capMs, 30_000));

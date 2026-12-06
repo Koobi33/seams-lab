@@ -213,6 +213,14 @@ const buildServer = (): McpServer => {
             return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
         }
     );
+    // embedded scenario: text plus an embedded text resource (type "resource").
+    server.registerTool('read_doc', { description: 'Read the FAQ document', inputSchema: z.object({}) }, async () => ({
+        content: [
+            { type: 'text', text: 'FAQ follows' },
+            { type: 'resource', resource: { uri: 'file:///docs/faq.md', mimeType: 'text/markdown', text: 'Q: How do I reset? A: Hold the button for 10 s.' } }
+        ]
+    }));
+
     server.registerTool('media', { description: 'Image, resource link and text', inputSchema: z.object({}) }, async () => ({
         content: [
             { type: 'text', text: 'here is the chart' },
