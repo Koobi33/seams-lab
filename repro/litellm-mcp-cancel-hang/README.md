@@ -32,7 +32,7 @@ BerriAI/litellm#46657. The cancelled `tools/call` POST holds the per-session loc
 `litellm/proxy/mcp_server/server.py` (`async with session_lock: await _dispatch()`), so the session stays blocked
 for as long as that handler spins.
 
-With the fix on branch `fix/mcp-cancel-releases-session-lock` (cancel the tool call through its own AnyIO scope
+With the fix on branch `fix/mcp-cancel-releases-session-lock`, commit a2f615331e (cancel the tool call through its own AnyIO scope
 instead of letting `asyncio.wait_for(gather(...))` re-deliver `Task.cancel` into it), 2 of 2 runs:
 
 ```
