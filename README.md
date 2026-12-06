@@ -8,7 +8,7 @@ The bugs it finds live at the seams between projects, where each side's own test
 
 ## Findings
 
-Reported upstream. Status as of 2026-12-05.
+Reported upstream. Status as of 2026-12-06.
 
 | Project | What breaks | Report | Fix |
 |---|---|---|---|
@@ -32,19 +32,21 @@ Reported upstream. Status as of 2026-12-05.
 | Mastra `MCPClient` | `enableProgressTracking` doesn't keep a long call alive past the timeout | [mastra#32406](https://github.com/mastra-ai/mastra/issues/32406) | fix ready |
 | FastMCP client | Streamable HTTP client is unusable after a call times out at 300 s or more | [fastmcp#7041](https://github.com/PrefectHQ/fastmcp/issues/7041) | |
 | OpenAI Agents SDK | On mcp 1.x, `Runner.run` raises CancelledError when the server goes away mid-run | [openai-agents-python#6401](https://github.com/openai/openai-agents-python/issues/6401) | |
-| Genkit `@genkit-ai/mcp` | Aborting `generate()` doesn't cancel the MCP tool call, and `generate()` waits for it | [genkit#7481](https://github.com/genkit-ai/genkit/issues/7481) | fix ready |
+| Genkit `@genkit-ai/mcp` | Aborting `generate()` doesn't cancel the MCP tool call, and `generate()` waits for it | [genkit#7481](https://github.com/genkit-ai/genkit/issues/7481) | [PR #7499](https://github.com/genkit-ai/genkit/pull/7499), open |
 | Cline SDK `@cline/core` | Abort and timeout never send `notifications/cancelled`; the tool keeps running | [cline#15960](https://github.com/cline/cline/issues/15960) | [PR #15963](https://github.com/cline/cline/pull/15963), open |
 | Cline SDK `@cline/core` | One slow tool call blocks every other call to the same server | [cline#15961](https://github.com/cline/cline/issues/15961) | |
 | Cline SDK `@cline/core` | After a stdio server exits, every call fails until the session restarts | [cline#15970](https://github.com/cline/cline/issues/15970) | [PR #15971](https://github.com/cline/cline/pull/15971), open |
 | n8n agents | A long MCP call that reports progress still times out at 60 s (no `progressToken`) | [n8n#46404](https://github.com/n8n-io/n8n/issues/46404) | community PR open |
 | n8n agents | After an MCP server restarts, the agent's tools stay broken until n8n restarts | [n8n#46479](https://github.com/n8n-io/n8n/issues/46479) | [PR #46487](https://github.com/n8n-io/n8n/pull/46487), open |
 | CAMEL `MCPClient` | A tool result with `isError` reaches the agent as a successful result | [camel#4590](https://github.com/camel-ai/camel/issues/4590) | fix ready |
-| Strands Agents `MCPClient` | `auto_reconnect` doesn't recognize `-32001 Session not found` from TypeScript SDK servers | [harness-sdk#6730](https://github.com/strands-agents/harness-sdk/issues/6730) | fix ready |
+| Strands Agents `MCPClient` | `auto_reconnect` doesn't recognize `-32001 Session not found` from TypeScript SDK servers | [harness-sdk#6730](https://github.com/strands-agents/harness-sdk/issues/6730) | [PR #6770](https://github.com/strands-agents/harness-sdk/pull/6770), open |
 | Codex CLI | An MCP tool result over 8 MiB on stdio closes the transport, and the server stays dead for the rest of the session (regression in 0.173.0) | [codex#65857](https://github.com/openai/codex/issues/65857) | reported (Codex takes no external PRs) |
-| Zed | A context server request that times out is never cancelled on the server; the tool keeps running | [zed#67897](https://github.com/zed-industries/zed/issues/67897) | fix ready |
+| Zed | A context server request that times out is never cancelled on the server; the tool keeps running | [zed#67897](https://github.com/zed-industries/zed/issues/67897) | fixed in [PR #67919](https://github.com/zed-industries/zed/pull/67919), merged |
 | Semantic Kernel MCP plugin | A `resource_link` in a tool result fails the whole call | [semantic-kernel#14995](https://github.com/microsoft/semantic-kernel/issues/14995) | [PR #14996](https://github.com/microsoft/semantic-kernel/pull/14996), open |
 | goose | A `resource_link` in a tool result never reaches the model | [goose#14061](https://github.com/aaif-goose/goose/issues/14061) | fix ready |
 | Gemini CLI | Cancelling an MCP tool call never sends `notifications/cancelled`; the server keeps running the tool | [comment in gemini-cli#30427](https://github.com/google-gemini/gemini-cli/issues/30427#issuecomment-7438693208) | fix ready |
+| CAMEL `MCPClient` | An embedded resource in a tool result reaches the agent without its text | [camel#4591](https://github.com/camel-ai/camel/issues/4591) | fix ready |
+| CAMEL `MCPClient` | Only the first page of a paginated `tools/list` is used; later tools are missing | [camel#4593](https://github.com/camel-ai/camel/issues/4593) | fix ready |
 
 ## Client × scenario
 
