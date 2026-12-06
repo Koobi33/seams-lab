@@ -1,0 +1,123 @@
+// JSON lines on stdin/stdout for bin/seams-lab.ts, driving the official Go SDK client
+// (github.com/modelcontextprotocol/go-sdk). Same protocol as adapters/py_driver.py.
+// Usage: go-driver '<server command as JSON list>' | '{"url": "..."}'
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime/debug"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+var outMu sync.Mutex
+
+func out(v any) {
+	b, _ := json.Marshal(v)
+	outMu.Lock()
+	defer outMu.Unlock()
+	os.Stdout.Write(append(b, '\n'))
+}
+
+func sdkVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, d := range info.Deps {
+			if d.Path == "github.com/modelcontextprotocol/go-sdk" {
+				return d.Version
+			}
+		}
+	}
+	return "unknown"
+}
+
+func main() {
+	ctx := context.Background()
+	var transport mcp.Transport
+	var target struct{ URL string }
+	if json.Unmarshal([]byte(os.Args[1]), &target) == nil && target.URL != "" {
+		transport = &mcp.StreamableClientTransport{Endpoint: target.URL}
+	} else {
+		var cmdLine []string
+		if err := json.Unmarshal([]byte(os.Args[1]), &cmdLine); err != nil {
+			panic(err)
+		}
+		transport = &mcp.CommandTransport{Command: exec.Command(cmdLine[0], cmdLine[1:]...)}
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "seams-lab", Version: "0.1.0"}, nil)
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// What a host does before calling: list every tool (the iterator follows nextCursor).
+	listed := map[string]bool{}
+	for tool, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			break
+		}
+		listed[tool.Name] = true
+	}
+	// timeoutcancel scenario: the caller's own deadline on the call's context.
+	var timeout time.Duration
+	if ms, err := strconv.Atoi(os.Getenv("SEAMS_TIMEOUT_MS")); err == nil {
+		timeout = time.Duration(ms) * time.Millisecond
+	}
+	out(map[string]any{"ready": true, "version": sdkVersion()})
+
+	var mu sync.Mutex
+	cancels := map[int]context.CancelFunc{}
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 1<<20), 1<<26)
+	for scanner.Scan() {
+		var msg struct {
+			Op   string         `json:"op"`
+			ID   int            `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &msg) != nil {
+			continue
+		}
+		switch msg.Op {
+		case "call":
+			callCtx, cancel := context.WithCancel(ctx)
+			if timeout > 0 {
+				callCtx, cancel = context.WithTimeout(ctx, timeout)
+			}
+			mu.Lock()
+			cancels[msg.ID] = cancel
+			mu.Unlock()
+			go func(id int, name string, args map[string]any) {
+				defer cancel()
+				if !listed[name] {
+					out(map[string]any{"id": id, "error": "tool not in tools/list: " + name, "kind": "NotListed"})
+					return
+				}
+				res, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: name, Arguments: args})
+				if err != nil {
+					out(map[string]any{"id": id, "error": err.Error(), "kind": fmt.Sprintf("%T", err)})
+					return
+				}
+				out(map[string]any{"id": id, "ok": res})
+			}(msg.ID, msg.Name, msg.Args)
+		case "cancel":
+			mu.Lock()
+			if c, ok := cancels[msg.ID]; ok {
+				c()
+			}
+			mu.Unlock()
+		default:
+			session.Close()
+			return
+		}
+	}
+	session.Close()
+}

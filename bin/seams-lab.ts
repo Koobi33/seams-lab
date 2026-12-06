@@ -103,7 +103,7 @@ const PY = process.env.SEAMS_PY ?? (existsSync(path.join(ROOT, '.venv-py/bin/pyt
 // CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), so it gets its own venv when present.
 // Some clients need their own venv: CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), and
 // smolagents 1.26 (mcpadapt) breaks with mcp 2.x until the fix on main ships.
-const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands', camel: '.venv-camel' };
+const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands', camel: '.venv-camel', 'langchain-py': '.venv-lcpy', 'mcp-use': '.venv-mcpuse' };
 const pyFor = (name: string) => {
     const own = OWN_VENV[name] && path.join(ROOT, OWN_VENV[name], 'bin/python');
     return process.env.SEAMS_PY ?? (own && existsSync(own) ? own : PY);
@@ -136,6 +136,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         if (target?.url) return { version: 'n/a', call: async () => null, close: async () => {}, unsupported: ['session'] };
         return driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify([SERVER.command, ...SERVER.args])], env);
     },
+    // Official Go SDK client. Build once: cd adapters/go-driver && go build -o go-driver .
+    'go-sdk': (env, target) => driverClient(path.join(ROOT, 'adapters/go-driver/go-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
     crewai: pyDriver('crewai'),
@@ -144,6 +146,10 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     haystack: pyDriver('haystack'),
     strands: pyDriver('strands'),
     camel: pyDriver('camel'),
+    // langchain.mcp (langchain 1.x, Python; successor of langchain-mcp-adapters).
+    'langchain-py': pyDriver('langchain-py'),
+    // mcp-use: the agent path calls tools without a timeout.
+    'mcp-use': async (env, target) => ({ ...(await pyDriver('mcp-use')(env, target)), unsupported: ['timeout'] }),
     // OpenHands SDK calls tools synchronously; a call can't be cancelled from outside.
     openhands: async (env, target) => ({ ...(await pyDriver('openhands')(env, target)), unsupported: ['cancel'] }),
     'semantic-kernel': pyDriver('semantic-kernel'),

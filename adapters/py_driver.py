@@ -339,8 +339,50 @@ async def open_camel():
     return md.version("camel-ai"), call, lambda: client.__aexit__(None, None, None)
 
 
+async def open_langchain_py():
+    # langchain.mcp (langchain 1.x, beta): MCPAdapter over FastMCP; what create_agent runs for a tool call.
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    from fastmcp import Client
+    from fastmcp.client.transports import StdioTransport
+    from langchain.mcp import MCPAdapter
+
+    target = server_cmd["url"] if isinstance(server_cmd, dict) else StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True)
+    adapter = MCPAdapter(Client(target, **opt("timeout")) if TIMEOUT else target)
+    await adapter.__aenter__()
+    tools = {t.name: t for t in await adapter.list_tools()}
+
+    async def call(name, args):
+        msg = await tools[name].ainvoke({"type": "tool_call", "id": f"tc-{name}", "name": name, "args": args})
+        # ToolMessage: content goes to the model, artifact (structuredContent) stays with the app.
+        return {"status": msg.status, "content": msg.content, "artifact": msg.artifact}
+
+    return md.version("langchain"), call, lambda: adapter.__aexit__(None, None, None)
+
+
+async def open_mcp_use():
+    # mcp-use: MCPClient + LangChainAdapter, the tools MCPAgent hands to the model.
+    os.environ["MCP_USE_ANONYMIZED_TELEMETRY"] = "false"
+    from mcp_use import MCPClient
+    from mcp_use.agents.adapters import LangChainAdapter
+
+    lab = {"url": server_cmd["url"]} if isinstance(server_cmd, dict) else {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
+    client = MCPClient.from_dict({"mcpServers": {"lab": lab}})
+    tools = {t.name: t for t in await LangChainAdapter().create_tools(client)}
+
+    async def call(name, args):
+        out = await tools[name].ainvoke(args)
+        # A failed call reaches the model as format_error()'s dict: {"error": <exception class>, "details": ...}.
+        if isinstance(out, dict) and "error" in out:
+            return {"status": "error", "text": out.get("details"), "error": out["error"]}
+        return {"text": out} if isinstance(out, str) else {"content": out}
+
+    return md.version("mcp-use"), call, client.close_all_sessions
+
+
 async def main():
-    version, call, close = await {"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
+    version, call, close = await {"langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
     out({"ready": True, "version": version})
     tasks = {}
 

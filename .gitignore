@@ -17,3 +17,6 @@ adapters/rmcp-driver/target/
 .venv-camel-main/
 .venv-tasks/
 tasks-server.log
+.venv-lcpy/
+.venv-mcpuse/
+adapters/go-driver/go-driver
