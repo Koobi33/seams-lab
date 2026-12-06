@@ -31,7 +31,7 @@ url-mode handler calls: 1
 
 ```
 client declared elicitation={}
-url  -> {"code": -32602, "message": "client does not support url-mode elicitation requests"}
+url  -> {"code": -32602, "message": "client does not support URL-mode elicitation requests"}
 form -> {"action": "accept"}
 url-mode handler calls: 0
 ```
