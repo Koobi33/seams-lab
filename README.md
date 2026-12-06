@@ -51,6 +51,8 @@ Reported upstream. Status as of 2026-12-06.
 | LiteLLM proxy (MCP gateway) | A client cancel of a stdio tool call on a stateful session hangs every later request in that session | [comment in litellm#46657](https://github.com/BerriAI/litellm/issues/46657#issuecomment-7460247041) | [PR #56678](https://github.com/BerriAI/litellm/pull/56678), open |
 | Semantic Kernel MCP plugin | Only the first page of `tools/list` and `prompts/list` becomes kernel functions | [semantic-kernel#15004](https://github.com/microsoft/semantic-kernel/issues/15004) | [PR #15005](https://github.com/microsoft/semantic-kernel/pull/15005), open |
 | LlamaIndex `tools-mcp` | `include_resources` only turns the first page of resources and templates into tools | [llama_index#24738](https://github.com/run-llama/llama_index/issues/24738) | [PR #24739](https://github.com/run-llama/llama_index/pull/24739), open |
+| Vercel AI SDK `@ai-sdk/mcp` | `listResourceTemplates()` takes no cursor, so later pages of resource templates are unreachable | [vercel/ai#25881](https://github.com/vercel/ai/issues/25881) | [PR #25882](https://github.com/vercel/ai/pull/25882), open |
+| Gemini CLI | MCP prompts after the first page of `prompts/list` never become slash commands | [gemini-cli#30657](https://github.com/google-gemini/gemini-cli/issues/30657) | fix ready |
 
 ## Client × scenario
 
