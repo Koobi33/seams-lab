@@ -1,0 +1,9 @@
+[package]
+name = "repro-rmcp-elicitation-url-mode"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rmcp = { version = "=3.12.1", features = ["client", "transport-child-process"] }
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
