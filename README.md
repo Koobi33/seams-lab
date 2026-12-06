@@ -47,6 +47,7 @@ Reported upstream. Status as of 2026-12-06.
 | Gemini CLI | Cancelling an MCP tool call never sends `notifications/cancelled`; the server keeps running the tool | [comment in gemini-cli#30427](https://github.com/google-gemini/gemini-cli/issues/30427#issuecomment-7438693208) | fix ready |
 | CAMEL `MCPClient` | An embedded resource in a tool result reaches the agent without its text | [camel#4591](https://github.com/camel-ai/camel/issues/4591) | fix ready |
 | CAMEL `MCPClient` | Only the first page of a paginated `tools/list` is used; later tools are missing | [camel#4593](https://github.com/camel-ai/camel/issues/4593) | fix ready |
+| Cline SDK `@cline/core` | The stdio client never answers server requests (`ping`), and a server request that reuses a pending id settles the tool call with `undefined` | [cline#15990](https://github.com/cline/cline/issues/15990) | [PR #15991](https://github.com/cline/cline/pull/15991), open |
 
 ## Client × scenario
 
