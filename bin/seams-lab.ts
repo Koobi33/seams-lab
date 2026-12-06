@@ -312,10 +312,52 @@ async function runSession(clientName: string, make: (env: Record<string, string>
     }
 }
 
+// Scenario "oldserver": run with SEAMS_SERVER_CMD='["python3","server/old_server.py"]' and OLD_PROTOCOL
+// (default 2024-11-05). The server only speaks that version, so the handshake itself is under test:
+// connect gets its own timeout, and the server log shows what the client sent.
+async function runOldServer(clientName: string, make: (env: Record<string, string>, target?: Target) => Promise<Client>, capMs: number): Promise<Result> {
+    const version = process.env.OLD_PROTOCOL ?? '2024-11-05';
+    const eventLog = path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
+    const base = { client: clientName, clientVersion: 'unknown', scenario: 'oldserver', transport: 'stdio' as const };
+    const sent = () => {
+        const lines = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as { method: string; protocolVersion?: string }) : [];
+        const methods = lines.map(l => l.method);
+        const known = new Set(['initialize', 'notifications/initialized', 'ping', 'tools/list', 'tools/call', 'notifications/cancelled']);
+        return {
+            discoverFirst: methods[0] === 'server/discover',
+            requested: [...new Set(lines.filter(l => l.method === 'initialize').map(l => l.protocolVersion))].join(','),
+            initialized: methods.includes('notifications/initialized'),
+            extra: [...new Set(methods.filter(m => !known.has(m)))],
+            methods
+        };
+    };
+    const tail = (s: ReturnType<typeof sent>) =>
+        `asked ${s.requested || 'no initialize'}${s.discoverFirst ? ', discover first' : ''}${s.initialized ? '' : ', no initialized'}${s.extra.length ? `, also sent ${s.extra.join('+')}` : ''}`;
+    const connecting = make({ SEAMS_EVENT_LOG: eventLog, OLD_PROTOCOL: version });
+    const connect = await settle(connecting, Math.min(capMs, 30_000));
+    if (connect.state === 'pending') connecting.then(c => c.close(), () => {}); // don't leak a late connect
+    if (connect.state !== 'resolved') {
+        const s = sent();
+        const outcome = connect.state === 'pending' ? 'connect hangs' : `connect fails: ${connect.error.slice(0, 120)}`;
+        return { ...base, outcome: `${outcome} (${tail(s)})`, durationMs: connect.durationMs, detail: { connect, sent: s } };
+    }
+    const client = connect.value as Client;
+    try {
+        const r = await settle(client.call('weather', { city: 'Oslo' }), Math.min(capMs, 30_000));
+        const s = sent();
+        const ok = r.state === 'resolved' && /weather in Oslo: sunny/.test(JSON.stringify(r.value));
+        const outcome = ok ? `works (negotiated ${version})` : r.state === 'pending' ? 'call hangs' : `call fails: ${r.state === 'rejected' ? r.error.slice(0, 120) : JSON.stringify(r.value).slice(0, 120)}`;
+        return { ...base, clientVersion: client.version, outcome: `${outcome} (${tail(s)})`, durationMs: r.durationMs, detail: { call: r, sent: s } };
+    } finally {
+        await client.close().catch(() => {});
+    }
+}
+
 export async function runScenario(clientName: string, scenario: string, capMs = 75_000): Promise<Result> {
     const make = CLIENTS[clientName];
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
     if (scenario === 'session') return runSession(clientName, make, capMs);
+    if (scenario === 'oldserver') return runOldServer(clientName, make, capMs);
     const eventLog = path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
     // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.
     const targetUrl = process.env.SEAMS_TARGET_URL;
