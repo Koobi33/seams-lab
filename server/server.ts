@@ -5,7 +5,7 @@ import path from 'node:path';
 import { serve } from '@hono/node-server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { acceptedContent, createMcpHandler, inputRequired, McpServer } from '@modelcontextprotocol/server';
-import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 
 const ROOT = path.resolve(import.meta.dirname, '../sandbox');
@@ -33,9 +33,16 @@ async function listFiles(dir: string): Promise<string[]> {
     return out;
 }
 
+// Request ids of slow_task calls with ignoreCancel: the SDK must not abort them, or it drops their result.
+const ignoreCancel = new Set<unknown>();
+
 let lateTool: unknown;
 const buildServer = (): McpServer => {
     const server = new McpServer({ name: 'seams-lab', version: '0.1.0' }, { capabilities: { tools: {}, logging: {} } });
+    const lowLevel = server.server as unknown as { setNotificationHandler: Function; _oncancel(n: unknown): Promise<void> };
+    lowLevel.setNotificationHandler('notifications/cancelled', (n: { params: { requestId?: unknown } }) =>
+        ignoreCancel.has(n.params.requestId) ? event(`cancel ignored for ${JSON.stringify(n.params.requestId)}`) : lowLevel._oncancel(n)
+    );
 
     // future scenario: a result from a newer server, with a field and a content block type this client doesn't know.
     server.registerTool('future_fields', { description: 'Return a result with extra fields from a newer protocol version', inputSchema: z.object({}) }, async () =>
@@ -110,9 +117,10 @@ const buildServer = (): McpServer => {
         'slow_task',
         {
             description: 'Simulated long job: works for the given number of seconds, stops early if cancelled',
-            inputSchema: z.object({ seconds: z.number().int().min(1).max(120) })
+            inputSchema: z.object({ seconds: z.number().int().min(1).max(120), ignoreCancel: z.boolean().optional() })
         },
-        async ({ seconds }, ctx) => {
+        async ({ seconds, ignoreCancel: ignore }, ctx) => {
+            if (ignore) ignoreCancel.add(ctx.mcpReq.id);
             event(`slow_task started (${seconds}s)`);
             let done = 0;
             for (; done < seconds; done++) {
@@ -250,6 +258,17 @@ if (args.includes('--http')) {
         console.error(`[server] listening on http://127.0.0.1:${port}/mcp`)
     );
 } else {
-    void serveStdio(buildServer);
+    const wire = new StdioServerTransport();
+    void serveStdio(buildServer, { transport: wire });
+    // cancelhygiene scenario: log the ids (with pid: some clients start a server per call) of initialize and tools/call and every notifications/cancelled the client sends.
+    const onmessage = wire.onmessage!;
+    wire.onmessage = (m, extra) => {
+        const msg = m as { id?: unknown; method?: string; params?: { name?: string; requestId?: unknown; reason?: string } };
+        // The 2026-07-28 era opens with server/discover instead of initialize.
+        if (msg.method === 'initialize' || msg.method === 'server/discover') event(`recv pid=${process.pid} ${msg.method} id=${JSON.stringify(msg.id)}`);
+        else if (msg.method === 'tools/call') event(`recv pid=${process.pid} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
+        else if (msg.method === 'notifications/cancelled') event(`recv pid=${process.pid} cancelled requestId=${JSON.stringify(msg.params?.requestId)} reason=${JSON.stringify(msg.params?.reason ?? null)}`);
+        onmessage(m, extra);
+    };
     console.error('[server] serving over stdio');
 }

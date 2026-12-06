@@ -435,6 +435,56 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const starts = server.filter(l => l.includes('slow_task started')).length;
             return { ...base, outcome: `${describe(r)}; server started the tool ${starts}x`, durationMs: r.durationMs, detail: { client: r, server } };
         }
+        if (scenario === 'cancelhygiene') {
+            // Cancellation rules (spec 2025-11-25): never cancel initialize or a request that already finished; after an
+            // abort the caller stops waiting, and a response that arrives after the cancel must not break the client.
+            if (client.unsupported?.includes('cancel')) return { ...base, outcome: 'unsupported', durationMs: 0, detail: null };
+            const noise: string[] = [];
+            const onNoise = (e: unknown) => noise.push(String(e instanceof Error ? e.message : e).slice(0, 200));
+            process.on('unhandledRejection', onNoise);
+            process.on('uncaughtException', onNoise);
+            const wait = (ms: number) => new Promise(res => setTimeout(res, ms));
+            try {
+                // Stale: one long-lived signal for two calls that finish, aborted afterwards (typescript-sdk#3090).
+                const shared = new AbortController();
+                const stale = [];
+                for (let i = 0; i < 2; i++) stale.push(await settle(client.call('weather', { city: `stale-${i}` }, { signal: shared.signal }), Math.min(capMs, 15_000)));
+                await wait(300);
+                shared.abort(new Error('seams-lab stale abort'));
+                await wait(1500);
+                // Late response: the server ignores the cancel and still answers at 3 s.
+                const ac = new AbortController();
+                setTimeout(() => ac.abort(new Error('seams-lab abort')), 800);
+                const late = await settle(client.call('slow_task', { seconds: 3, ignoreCancel: true }, { signal: ac.signal }), Math.min(capMs, 10_000));
+                await wait(Math.max(0, 4000 - late.durationMs));
+                const after = await settle(client.call('weather', { city: 'after-late' }), Math.min(capMs, 15_000));
+                await wait(300);
+                const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : [];
+                // Opening requests: initialize, or server/discover on 2026-07-28 (a client may probe with one, then send the other).
+                // Ids are keyed by server pid: a client that starts a server per call reuses the same ids.
+                const opening = new Map(server.flatMap(l => (m => (m ? [[`${m[1]}:${m[3]}`, m[2]] as const] : []))(/^recv pid=(\d+) (initialize|server\/discover) id=(\S+)/.exec(l))));
+                const tools = new Map(server.flatMap(l => (m => (m ? [[`${m[1]}:${m[2]}`, m[3]] as const] : []))(/^recv pid=(\d+) tools\/call id=(\S+) tool=(\S+)/.exec(l))));
+                const cancels = server.flatMap(l => (m => (m ? [`${m[1]}:${m[2]}`] : []))(/^recv pid=(\d+) cancelled requestId=(\S+)/.exec(l)));
+                const initCancelled = [...new Set(cancels.filter(id => opening.has(id)).map(id => opening.get(id)))];
+                const staleCancels = cancels.filter(id => tools.get(id) === 'weather').length;
+                const unknown = cancels.filter(id => !opening.has(id) && !tools.has(id)).length;
+                const staleOk = stale.every(r => r.state === 'resolved' && errorShape(r.value) === 'success');
+                const abort = late.state === 'pending' ? 'hangs' : late.durationMs < 2300 ? 'stops waiting' : `waits for server (${describe(late)})`;
+                const afterOk = after.state === 'resolved' && errorShape(after.value) === 'success';
+                const outcome = [
+                    `init: ${!opening.size ? 'unknown' : initCancelled.length ? `${initCancelled.join('+')} cancelled` : 'ok'}`,
+                    `stale: ${!staleOk ? `calls failed (${describe(stale.find(r => r.state !== 'resolved' || errorShape(r.value) !== 'success')!)})` : staleCancels ? `${staleCancels} cancelled for completed` : 'ok'}`,
+                    ...(unknown ? [`${unknown} cancels for unknown ids`] : []),
+                    `abort: ${abort}`,
+                    `after late response: ${afterOk ? 'healthy' : describe(after)}`,
+                    ...(noise.length ? [`unhandled errors: ${noise.length}`] : [])
+                ].join('; ');
+                return { ...base, outcome, durationMs: late.durationMs, detail: { stale, late, after, noise, server } };
+            } finally {
+                process.off('unhandledRejection', onNoise);
+                process.off('uncaughtException', onNoise);
+            }
+        }
         if (scenario === 'taskreq') {
             // Run against server/tasks_server.py (SEAMS_TARGET_URL or SEAMS_SERVER): a tool with taskSupport "required".
             const r = await settle(client.call('task_required', { seconds: 1 }), Math.min(capMs, 30_000));
