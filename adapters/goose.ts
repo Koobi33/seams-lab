@@ -79,11 +79,14 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
     const port = (http.address() as { port: number }).port;
 
     const root = mkdtempSync(path.join(tmpdir(), 'seams-goose-'));
-    // timeoutcancel scenario: --with-extension fixes the timeout at 300 s, so the extension goes in the profile with its own timeout.
-    const timeoutS = env.SEAMS_TIMEOUT_MS && !extension ? Math.max(1, Math.round(Number(env.SEAMS_TIMEOUT_MS) / 1000)) : 0;
+    // timeoutcancel scenario: --with-extension and --with-streamable-http-extension fix the timeout at 300 s, so the extension goes in the profile with its own timeout.
+    const timeoutS = env.SEAMS_TIMEOUT_MS ? Math.max(1, Math.round(Number(env.SEAMS_TIMEOUT_MS) / 1000)) : 0;
     if (timeoutS) {
         mkdirSync(path.join(root, 'config'), { recursive: true });
-        const ext = { enabled: true, type: 'stdio', name: 'lab', cmd: serverCmd[0], args: serverCmd.slice(1), envs: env, timeout: timeoutS, description: 'seams-lab' };
+        const url = extension?.[0] === '--with-streamable-http-extension' ? extension[1] : undefined;
+        const ext = url
+            ? { enabled: true, type: 'streamable_http', name: 'lab', uri: url, timeout: timeoutS, description: 'seams-lab' }
+            : { enabled: true, type: 'stdio', name: 'lab', cmd: serverCmd[0], args: serverCmd.slice(1), envs: env, timeout: timeoutS, description: 'seams-lab' };
         writeFileSync(path.join(root, 'config/config.yaml'), `extensions:\n  lab: ${JSON.stringify(ext)}\n`);
     }
     const extFlags = timeoutS ? [] : ['--no-profile', ...(extension ?? ['--with-extension', `lab:${serverCmd.join(' ')}`])];

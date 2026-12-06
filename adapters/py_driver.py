@@ -105,7 +105,8 @@ async def open_adk():
             yield LlmResponse(content=types.Content(role="model", parts=parts))
 
     if isinstance(server_cmd, dict):
-        params = StreamableHTTPConnectionParams(url=server_cmd["url"], **opt("timeout"))
+        # Over HTTP ADK uses sse_read_timeout as the session read timeout; "timeout" only bounds connecting.
+        params = StreamableHTTPConnectionParams(url=server_cmd["url"], **opt("sse_read_timeout"))
     else:
         # ADK uses this as the stdio session read timeout too (5 s by default).
         params = StdioConnectionParams(server_params=StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env), **opt("timeout"))

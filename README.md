@@ -108,6 +108,10 @@ npx tsx agent/langchain-probe.ts cancel  # also: errors, exit, hang, big, parall
 # Over Streamable HTTP
 npx tsx server/server.ts --http --port 3333
 npx tsx agent/seams-probe.ts errors --http http://127.0.0.1:3333/mcp
+# Cancel and ping scenarios over HTTP: --stateful gives 2025-era clients real sessions (2026-07-28 stays per request,
+# a closed request stream counts as the cancel); the runner reads the server's event log from the same path
+SEAMS_EVENT_LOG=/tmp/ev.log npx tsx server/server.ts --http --stateful --port 3333
+SEAMS_TARGET_URL=http://127.0.0.1:3333/mcp SEAMS_EVENT_LOG=/tmp/ev.log npm run seams-lab -- run --client mcp-sdk --scenario timeoutcancel
 
 # Hung tool across clients (MCP TS SDK v2, LangChain)
 npx tsx probes/cmp-hang.ts v2           # or: lc

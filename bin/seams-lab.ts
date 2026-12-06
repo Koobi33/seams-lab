@@ -2,7 +2,7 @@
 // Run one failure scenario against one MCP client and print the result as JSON.
 // Usage: seams-lab run --client <name> --scenario <name> [--cap-ms N]
 //        seams-lab matrix [--clients a,b] [--scenarios x,y] [--out results.jsonl] [--prev previous.jsonl]
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -365,9 +365,10 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
     if (scenario === 'session') return runSession(clientName, make, capMs);
     if (scenario === 'oldserver') return runOldServer(clientName, make, capMs);
-    const eventLog = path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
     // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.
     const targetUrl = process.env.SEAMS_TARGET_URL;
+    // That server writes its events where its own SEAMS_EVENT_LOG points; pass the same path here (emptied per run).
+    const eventLog = targetUrl && process.env.SEAMS_EVENT_LOG ? (writeFileSync(process.env.SEAMS_EVENT_LOG, ''), process.env.SEAMS_EVENT_LOG) : path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
     // timeoutcancel: the client's own request timeout (SEAMS_TIMEOUT_MS overrides the 2 s default).
     const timeoutEnv = scenario === 'timeoutcancel' ? { SEAMS_TIMEOUT_MS: process.env.SEAMS_TIMEOUT_MS ?? '2000' } : {};
     const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
@@ -569,6 +570,8 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
                 // call closed it before the idle ping went out. Neither is a missing answer.
                 const lines = server.filter(l => l.startsWith(`ping ${label} `) && !/not supported by the negotiated protocol|Not connected/.test(l));
                 if (!lines.length) return server.some(l => l.startsWith(`ping ${label} `) && /Not connected/.test(l)) ? 'session closed first' : 'not sent';
+                // On HTTP the idle ping goes over the GET stream, which a client MAY skip; the server then drops it.
+                if (label === 'idle' && targetUrl && !server.some(l => / GET stream$/.test(l))) return 'no GET stream (allowed)';
                 const ok = lines.map(l => /answered in (\d+) ms/.exec(l)?.[1]).filter(Boolean);
                 if (ok.length === lines.length) return `answered in ${ok.join('/')} ms`;
                 const err = lines.map(l => /failed after \d+ ms: (.*)$/.exec(l)?.[1]).find(Boolean)!;
@@ -648,7 +651,6 @@ if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
     const [command] = process.argv.slice(2);
     const capMs = Number(flag('cap-ms') ?? 75_000);
     if (command === 'matrix') {
-        const { writeFileSync } = await import('node:fs');
         const clients = flag('clients')?.split(',') ?? Object.keys(CLIENTS);
         const scenarios = (flag('scenarios')?.split(',') ?? SCENARIOS).map(s => ALIASES[s] ?? s);
         const prevFile = flag('prev');

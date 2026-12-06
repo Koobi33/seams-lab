@@ -1,10 +1,11 @@
 // seams-lab MCP server (MCP TS SDK v2). stdio by default, Streamable HTTP with --http [--port N].
+import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
-import { acceptedContent, createMcpHandler, inputRequired, McpServer } from '@modelcontextprotocol/server';
+import { acceptedContent, createMcpHandler, inputRequired, isLegacyRequest, McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 
@@ -265,35 +266,80 @@ const buildServer = (): McpServer => {
     return server;
 };
 
+// Wire log for the cancel and ping scenarios: ids of initialize and tools/call and every notifications/cancelled.
+// "pid" tags one connection: the process on stdio, the session (or the process for 2026-07-28 traffic) on HTTP.
+const logRecv = (tag: number, m: unknown) => {
+    const msg = (m ?? {}) as { id?: unknown; method?: string; params?: { name?: string; requestId?: unknown; reason?: string } };
+    // The 2026-07-28 era opens with server/discover instead of initialize.
+    if (msg.method === 'initialize' || msg.method === 'server/discover') event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)}`);
+    else if (msg.method === 'tools/call') event(`recv pid=${tag} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
+    else if (msg.method === 'notifications/cancelled') event(`recv pid=${tag} cancelled requestId=${JSON.stringify(msg.params?.requestId)} reason=${JSON.stringify(msg.params?.reason ?? null)}`);
+};
+
 const args = process.argv.slice(2);
 if (args.includes('--http')) {
     const port = Number(args[args.indexOf('--port') + 1]) || 3333;
-    const handler = createMcpHandler(buildServer);
+    // --stateful: 2025-era traffic gets real sessions, so notifications/cancelled and server-to-client ping reach the
+    // instance that runs the call (the default per-request legacy serving can't). Routing per isLegacyRequest's docs.
+    const stateful = args.includes('--stateful');
+    const handler = createMcpHandler(buildServer, stateful ? { legacy: 'reject' } : {});
+    const sessions = new Map<string, { transport: WebStandardStreamableHTTPServerTransport; n: number }>();
+    let sessionCount = 0;
+    const legacy = async (req: Request, body: unknown) => {
+        const sid = req.headers.get('mcp-session-id');
+        if (sid) {
+            const s = sessions.get(sid);
+            if (!s) return Response.json({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null }, { status: 404 });
+            return s.transport.handleRequest(req, { parsedBody: body });
+        }
+        const n = ++sessionCount;
+        const transport: WebStandardStreamableHTTPServerTransport = new WebStandardStreamableHTTPServerTransport({
+            sessionIdGenerator: () => randomUUID(),
+            onsessioninitialized: id => void sessions.set(id, { transport, n }),
+            onsessionclosed: id => void sessions.delete(id)
+        });
+        await buildServer().connect(transport);
+        return transport.handleRequest(req, { parsedBody: body });
+    };
     // Local only: bound to 127.0.0.1, no host/origin middleware.
     const debug = process.env.SEAMS_HTTP_DEBUG === '1';
     const route = async (req: Request) => {
+        const text = req.method === 'POST' ? await req.clone().text() : '';
         if (debug) {
-            const body = req.method === 'POST' ? await req.clone().text() : '';
-            console.error(`[http] ${req.method} ${req.headers.get('mcp-protocol-version') ?? '-'} ${body.slice(0, 120)}`);
-            req.signal.addEventListener('abort', () => console.error(`[http] request signal aborted: ${body.slice(0, 60)}`));
+            console.error(`[http] ${req.method} ${req.headers.get('mcp-protocol-version') ?? '-'} ${text.slice(0, 120)}`);
+            req.signal.addEventListener('abort', () => console.error(`[http] request signal aborted: ${text.slice(0, 60)}`));
         }
-        return handler.fetch(req);
+        let body: unknown;
+        try {
+            body = text ? JSON.parse(text) : undefined;
+        } catch {}
+        if (!stateful) return handler.fetch(req);
+        const sid = req.headers.get('mcp-session-id');
+        if (await isLegacyRequest(req, body)) {
+            const tag = sid ? (sessions.get(sid)?.n ?? 0) : sessionCount + 1;
+            for (const m of [body].flat()) logRecv(tag, m);
+            // A client MAY open the GET stream; without it the idle ping has no way to reach the client.
+            if (req.method === 'GET' && sid) event(`recv pid=${tag} GET stream`);
+            return legacy(req, body);
+        }
+        // 2026-07-28: closing the request's stream is the cancellation signal (no notifications/cancelled), so a
+        // tools/call whose request aborts before its response is complete is logged as a cancel for that id.
+        const msg = body as { id?: unknown; method?: string } | undefined;
+        logRecv(process.pid, msg);
+        if (msg?.method !== 'tools/call') return handler.fetch(req);
+        let done = false;
+        req.signal.addEventListener('abort', () => done || event(`recv pid=${process.pid} cancelled requestId=${JSON.stringify(msg.id)} reason="request stream closed"`));
+        const res = await handler.fetch(req);
+        if (!res.body) return ((done = true), res);
+        return new Response(res.body.pipeThrough(new TransformStream({ flush: () => void (done = true) })), res);
     };
     serve({ fetch: req => (new URL(req.url).pathname === '/mcp' ? route(req) : new Response('not found', { status: 404 })), port, hostname: '127.0.0.1' }, () =>
-        console.error(`[server] listening on http://127.0.0.1:${port}/mcp`)
+        console.error(`[server] listening on http://127.0.0.1:${port}/mcp${stateful ? ' (stateful 2025 sessions)' : ''}`)
     );
 } else {
     const wire = new StdioServerTransport();
     void serveStdio(buildServer, { transport: wire });
-    // cancelhygiene scenario: log the ids (with pid: some clients start a server per call) of initialize and tools/call and every notifications/cancelled the client sends.
     const onmessage = wire.onmessage!;
-    wire.onmessage = (m, extra) => {
-        const msg = m as { id?: unknown; method?: string; params?: { name?: string; requestId?: unknown; reason?: string } };
-        // The 2026-07-28 era opens with server/discover instead of initialize.
-        if (msg.method === 'initialize' || msg.method === 'server/discover') event(`recv pid=${process.pid} ${msg.method} id=${JSON.stringify(msg.id)}`);
-        else if (msg.method === 'tools/call') event(`recv pid=${process.pid} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
-        else if (msg.method === 'notifications/cancelled') event(`recv pid=${process.pid} cancelled requestId=${JSON.stringify(msg.params?.requestId)} reason=${JSON.stringify(msg.params?.reason ?? null)}`);
-        onmessage(m, extra);
-    };
+    wire.onmessage = (m, extra) => (logRecv(process.pid, m), onmessage(m, extra));
     console.error('[server] serving over stdio');
 }
