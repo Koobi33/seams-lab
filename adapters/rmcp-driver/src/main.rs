@@ -3,7 +3,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProcess};
+use rmcp::{
+    ServiceExt,
+    model::{CallToolRequest, CallToolRequestParams, ClientRequest, ServerResult},
+    service::PeerRequestOptions,
+    transport::TokioChildProcess,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -22,6 +27,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cmd.args(&cmd_line[1..]).stderr(std::process::Stdio::null());
     let client = Arc::new(().serve(TokioChildProcess::new(cmd)?).await?);
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
+    // timeoutcancel scenario: rmcp's own per-request timeout (PeerRequestOptions::with_timeout).
+    let timeout = std::env::var("SEAMS_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()).map(std::time::Duration::from_millis);
     out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION")})).await;
 
     let mut tasks: HashMap<u64, tokio::task::JoinHandle<()>> = HashMap::new();
@@ -35,7 +42,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut params = CallToolRequestParams::new(msg["name"].as_str().unwrap_or("").to_string());
                 params.arguments = msg["args"].as_object().cloned();
                 tasks.insert(id, tokio::spawn(async move {
-                    let reply = match client.call_tool(params).await {
+                    let result = match timeout {
+                        Some(t) => async {
+                            let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+                            match client.send_request_with_option(request, PeerRequestOptions::with_timeout(t)).await?.await_response().await? {
+                                ServerResult::CallToolResult(r) => Ok(r),
+                                _ => Err(rmcp::ServiceError::UnexpectedResponse),
+                            }
+                        }
+                        .await,
+                        None => client.call_tool(params).await,
+                    };
+                    let reply = match result {
                         Ok(r) => json!({"id": id, "ok": r}),
                         Err(e) => json!({"id": id, "error": e.to_string(), "kind": "ServiceError"}),
                     };

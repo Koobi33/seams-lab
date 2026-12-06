@@ -2,7 +2,7 @@
 // endpoint that answers each chat request with the tool calls the runner asked for, and reads the tool
 // results from the next request. goose runs headless (`goose run`) against it.
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -79,7 +79,15 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
     const port = (http.address() as { port: number }).port;
 
     const root = mkdtempSync(path.join(tmpdir(), 'seams-goose-'));
-    const proc = spawn(goose, ['run', '--no-session', '--no-profile', '--max-turns', '10000', ...(extension ?? ['--with-extension', `lab:${serverCmd.join(' ')}`]), '-t', 'Run the tools you are asked to.'], {
+    // timeoutcancel scenario: --with-extension fixes the timeout at 300 s, so the extension goes in the profile with its own timeout.
+    const timeoutS = env.SEAMS_TIMEOUT_MS && !extension ? Math.max(1, Math.round(Number(env.SEAMS_TIMEOUT_MS) / 1000)) : 0;
+    if (timeoutS) {
+        mkdirSync(path.join(root, 'config'), { recursive: true });
+        const ext = { enabled: true, type: 'stdio', name: 'lab', cmd: serverCmd[0], args: serverCmd.slice(1), envs: env, timeout: timeoutS, description: 'seams-lab' };
+        writeFileSync(path.join(root, 'config/config.yaml'), `extensions:\n  lab: ${JSON.stringify(ext)}\n`);
+    }
+    const extFlags = timeoutS ? [] : ['--no-profile', ...(extension ?? ['--with-extension', `lab:${serverCmd.join(' ')}`])];
+    const proc = spawn(goose, ['run', '--no-session', '--max-turns', '10000', ...extFlags, '-t', 'Run the tools you are asked to.'], {
         env: {
             ...process.env,
             ...env,

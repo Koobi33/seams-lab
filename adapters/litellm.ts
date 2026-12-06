@@ -30,7 +30,8 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
         `model_list: []\nmcp_servers:\n  lab:\n    transport: stdio\n    command: ${JSON.stringify(serverCmd[0])}\n    args: ${JSON.stringify(serverCmd.slice(1))}\n${serverEnv ? `    env:\n${serverEnv}\n` : ''}general_settings:\n  master_key: ${KEY}\n`
     );
     const proxy = spawn(path.join(root, '.venv-litellm/bin/litellm'), ['--config', config, '--port', String(port)], {
-        env: { ...process.env, LITELLM_ENABLE_MCP_STDIO: 'true' },
+        // timeoutcancel scenario: the gateway's own timeout toward the upstream server, in seconds.
+        env: { ...process.env, LITELLM_ENABLE_MCP_STDIO: 'true', ...(env.SEAMS_TIMEOUT_MS && { LITELLM_MCP_CLIENT_TIMEOUT: String(Number(env.SEAMS_TIMEOUT_MS) / 1000) }) },
         stdio: 'ignore',
         detached: true
     });

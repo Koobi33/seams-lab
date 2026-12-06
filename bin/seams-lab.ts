@@ -160,14 +160,18 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const tools = await mcp.tools();
         return {
             version: versionOf('@ai-sdk/mcp'),
-            call: (name, args, options) => tools[name].execute!(args, { toolCallId: name, messages: [], abortSignal: options?.signal } as never),
+            // The tool's execute() takes no timeout; the client's own callTool does (timeoutcancel scenario).
+            call: (name, args, options) =>
+                env.SEAMS_TIMEOUT_MS
+                    ? mcp.callTool({ name, arguments: args, options: { timeout: Number(env.SEAMS_TIMEOUT_MS), signal: options?.signal } })
+                    : tools[name].execute!(args, { toolCallId: name, messages: [], abortSignal: options?.signal } as never),
             close: () => mcp.close()
         };
     },
     langchain: async (env, target) => {
         const { MultiServerMCPClient } = await import('@langchain/mcp-adapters');
         const lab = target?.url ? { transport: 'http' as const, url: target.url } : { transport: 'stdio' as const, ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' as const };
-        const client = new MultiServerMCPClient({ mcpServers: { lab } });
+        const client = new MultiServerMCPClient({ mcpServers: { lab }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries((await client.getTools()).map(t => [t.name.replace(/^lab__?/, ''), t]));
         return {
             version: versionOf('@langchain/mcp-adapters'),
@@ -178,7 +182,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     },
     mastra: async (env, target) => {
         const { MCPClient } = await import('@mastra/mcp');
-        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> } } });
+        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> } }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
         return {
             version: versionOf('@mastra/mcp'),
@@ -202,7 +206,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         return {
             version: versionOf('@genkit-ai/mcp'),
             call: (name, args, options) => tools[name](args, { abortSignal: options?.signal }),
-            close: () => mcp.disable()
+            close: () => mcp.disable(),
+            // @genkit-ai/mcp has no request timeout option; calls use the SDK's 60 s default.
+            unsupported: ['timeout']
         };
     },
     cline: async (env, target) => {
@@ -212,7 +218,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const transport = target?.url
             ? { type: 'streamableHttp' as const, url: target.url }
             : { type: 'stdio' as const, command: SERVER.command, args: SERVER.args, env: { ...process.env, ...env } as Record<string, string> };
-        await manager.registerServer({ name: 'lab', transport });
+        await manager.registerServer({ name: 'lab', transport, ...(env.SEAMS_TIMEOUT_MS && { timeoutSeconds: Number(env.SEAMS_TIMEOUT_MS) / 1000 }) });
         await manager.listTools('lab');
         return {
             version: versionOf('@cline/core'),
@@ -227,6 +233,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const cfg = target?.url
             ? new core.MCPServerConfig(undefined, undefined, undefined, undefined, undefined, target.url)
             : new core.MCPServerConfig(SERVER.command, SERVER.args, { ...process.env, ...env } as Record<string, string>);
+        if (env.SEAMS_TIMEOUT_MS) cfg.timeout = Number(env.SEAMS_TIMEOUT_MS); // the "timeout" key of an mcpServers entry
         const ctx = { sanitizationConfig: {}, emitMcpDiagnostic: () => {}, isTrustedFolder: () => true };
         const workspace = new core.WorkspaceContext(process.cwd());
         const mcp = await core.connectToMcpServer('0.0.0', 'lab', cfg, false, workspace, ctx);
@@ -251,7 +258,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         } else await client.connect(new StdioClientTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }));
         return {
             version: versionOf('@modelcontextprotocol/client'),
-            call: (name, args, options) => client.callTool({ name, arguments: args }, { signal: options?.signal }),
+            call: (name, args, options) => client.callTool({ name, arguments: args }, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) }),
             close: () => client.close()
         };
     }
@@ -361,7 +368,9 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     const eventLog = path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
     // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.
     const targetUrl = process.env.SEAMS_TARGET_URL;
-    const client = await make({ SEAMS_EVENT_LOG: eventLog }, targetUrl ? { url: targetUrl } : undefined);
+    // timeoutcancel: the client's own request timeout (SEAMS_TIMEOUT_MS overrides the 2 s default).
+    const timeoutEnv = scenario === 'timeoutcancel' ? { SEAMS_TIMEOUT_MS: process.env.SEAMS_TIMEOUT_MS ?? '2000' } : {};
+    const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
     try {
         if (client.unsupported?.includes(scenario)) return { ...base, outcome: 'unsupported', durationMs: 0, detail: null };
@@ -476,6 +485,23 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : [];
             const starts = server.filter(l => l.includes('slow_task started')).length;
             return { ...base, outcome: `${describe(r)}; server started the tool ${starts}x`, durationMs: r.durationMs, detail: { client: r, server } };
+        }
+        if (scenario === 'timeoutcancel') {
+            // Spec 2025-11-25 lifecycle#timeouts: when the client's own request timeout fires, it SHOULD send
+            // notifications/cancelled for that request and stop waiting. Each adapter sets SEAMS_TIMEOUT_MS through the
+            // client's public option; a client without one below 6 s marks 'timeout' unsupported.
+            if (client.unsupported?.includes('timeout')) return { ...base, outcome: 'no short timeout', durationMs: 0, detail: null };
+            const t0 = Date.now();
+            const r = await settle(client.call('slow_task', { seconds: 6 }), Math.min(capMs, 15_000));
+            await new Promise(res => setTimeout(res, Math.max(0, 7500 - (Date.now() - t0)))); // let the server finish or stop
+            const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : [];
+            const calls = server.flatMap(l => (m => (m ? [`${m[1]}:${m[2]}`] : []))(/^recv pid=(\d+) tools\/call id=(\S+) tool=slow_task/.exec(l)));
+            const cancels = server.flatMap(l => (m => (m && calls.includes(`${m[1]}:${m[2]}`) ? [m[3]] : []))(/^recv pid=(\d+) cancelled requestId=(\S+) reason=(.*)$/.exec(l)));
+            const stoppedAt = server.map(l => /slow_task cancelled after (\d+)s/.exec(l)?.[1]).find(Boolean);
+            const tool = stoppedAt ? `stopped after ${stoppedAt} s` : server.some(l => l.includes('slow_task finished')) ? 'ran to the end' : 'no finish (process gone)';
+            const settled = r.state === 'pending' ? 'still pending at 15 s' : `${describe(r)} at ${r.durationMs} ms`;
+            const outcome = `${cancels.length ? 'cancel sent' : 'no cancel'}; tool ${tool}; call ${settled}${calls.length > 1 ? `; tool called ${calls.length}x` : ''}`;
+            return { ...base, outcome, durationMs: r.durationMs, detail: { client: r, timeoutMs: Number(process.env.SEAMS_TIMEOUT_MS ?? 2000), cancels, server } };
         }
         if (scenario === 'cancelhygiene') {
             // Cancellation rules (spec 2025-11-25): never cancel initialize or a request that already finished; after an
