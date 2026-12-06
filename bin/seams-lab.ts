@@ -353,7 +353,7 @@ async function runOldServer(clientName: string, make: (env: Record<string, strin
         const r = await settle(client.call('weather', { city: 'Oslo' }), Math.min(capMs, 30_000));
         const s = sent();
         const ok = r.state === 'resolved' && /weather in Oslo: sunny/.test(JSON.stringify(r.value));
-        const outcome = ok ? `works (negotiated ${version})` : r.state === 'pending' ? 'call hangs' : `call fails: ${r.state === 'rejected' ? r.error.slice(0, 120) : JSON.stringify(r.value).slice(0, 120)}`;
+        const outcome = ok ? `works (negotiated ${version})` : r.state === 'pending' ? 'call hangs' : `call fails: ${r.state === 'rejected' ? r.error.slice(0, 120) : JSON.stringify(r.value ?? null).slice(0, 120)}`;
         return { ...base, clientVersion: client.version, outcome: `${outcome} (${tail(s)})`, durationMs: r.durationMs, detail: { call: r, sent: s } };
     } finally {
         await client.close().catch(() => {});
@@ -552,6 +552,32 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
                 process.off('unhandledRejection', onNoise);
                 process.off('uncaughtException', onNoise);
             }
+        }
+        if (scenario === 'serverping') {
+            // Server pings the client twice: idle, 500 ms after notifications/initialized, and inside a tools/call of
+            // ping_me as a related request. Spec 2025-11-25 basic/utilities/ping: the receiver MUST answer promptly with {}.
+            // 2026-07-28 removed ping (changelog item 5), so on that era nothing is sent and nothing is required.
+            const warm = await settle(client.call('weather', { city: 'Oslo' }), Math.min(capMs, 15_000));
+            await new Promise(res => setTimeout(res, 6000)); // the idle ping waits up to 5 s for an answer
+            const r = await settle(client.call('ping_me', {}), Math.min(capMs, 20_000));
+            await new Promise(res => setTimeout(res, 300));
+            const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : [];
+            const versions = [...new Set(server.map(l => /^initialized pid=\d+ version=(\S+)/.exec(l)?.[1]).filter(Boolean))];
+            const modern = !versions.length && server.some(l => /^recv pid=\d+ server\/discover/.test(l));
+            const ping = (label: string) => {
+                // The SDK refuses ping on a 2026-07-28 connection; "Not connected": a client that opens a session per
+                // call closed it before the idle ping went out. Neither is a missing answer.
+                const lines = server.filter(l => l.startsWith(`ping ${label} `) && !/not supported by the negotiated protocol|Not connected/.test(l));
+                if (!lines.length) return server.some(l => l.startsWith(`ping ${label} `) && /Not connected/.test(l)) ? 'session closed first' : 'not sent';
+                const ok = lines.map(l => /answered in (\d+) ms/.exec(l)?.[1]).filter(Boolean);
+                if (ok.length === lines.length) return `answered in ${ok.join('/')} ms`;
+                const err = lines.map(l => /failed after \d+ ms: (.*)$/.exec(l)?.[1]).find(Boolean)!;
+                return /timed out|timeout/i.test(err) ? 'no answer in 5 s' : `error: ${err.slice(0, 80)}`;
+            };
+            const call = r.state === 'resolved' && /client answered ping|no ping answer/.test(JSON.stringify(r.value)) ? '' : `; ping_me call: ${describe(r)}`;
+            const era = versions.length ? versions.join(',') : modern ? '2026-07-28 (no ping in spec)' : 'unknown';
+            const outcome = `${describe(warm) === 'success' ? '' : `warmup ${describe(warm)}; `}in-request: ${ping('in-request')}; idle: ${ping('idle')}; era ${era}${call}`;
+            return { ...base, outcome, durationMs: r.durationMs, detail: { warm, call: r, versions, server } };
         }
         if (scenario === 'taskreq') {
             // Run against server/tasks_server.py (SEAMS_TARGET_URL or SEAMS_SERVER): a tool with taskSupport "required".

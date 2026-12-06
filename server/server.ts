@@ -222,6 +222,31 @@ const buildServer = (): McpServer => {
         }
     );
     // embedded scenario: text plus an embedded text resource (type "resource").
+    // serverping scenario. 2025-11-25 basic/utilities/ping: either side MAY ping, the receiver MUST answer promptly
+    // with an empty result. 2026-07-28 removed ping and has no server-to-client requests, so the SDK refuses to send
+    // it there; that shows up as "not sent" and is not a client failure.
+    const pingClient = async (label: string, send: () => Promise<unknown>) => {
+        const t0 = Date.now();
+        try {
+            const r = await send();
+            const ms = Date.now() - t0;
+            event(`ping ${label} pid=${process.pid} answered in ${ms} ms result=${JSON.stringify(r)}`);
+            return `client answered ping in ${ms} ms`;
+        } catch (e) {
+            const msg = (e as Error).message.slice(0, 160);
+            event(`ping ${label} pid=${process.pid} failed after ${Date.now() - t0} ms: ${msg}`);
+            return `no ping answer: ${msg}`;
+        }
+    };
+    server.registerTool('ping_me', { description: 'Ping the client during this call and report whether it answered', inputSchema: z.object({}) }, async (_args, ctx) =>
+        text(await pingClient('in-request', () => ctx.mcpReq.send({ method: 'ping' }, { timeout: 5000 })))
+    );
+    // Idle variant: one ping 500 ms after notifications/initialized (2025 era only; 2026-07-28 has no initialize).
+    server.server.oninitialized = () => {
+        event(`initialized pid=${process.pid} version=${server.server.getNegotiatedProtocolVersion()}`);
+        setTimeout(() => void pingClient('idle', () => server.server.request({ method: 'ping' }, { timeout: 5000 })), 500);
+    };
+
     server.registerTool('read_doc', { description: 'Read the FAQ document', inputSchema: z.object({}) }, async () => ({
         content: [
             { type: 'text', text: 'FAQ follows' },
