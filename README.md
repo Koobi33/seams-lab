@@ -53,6 +53,7 @@ Reported upstream. Status as of 2026-12-06.
 | LlamaIndex `tools-mcp` | `include_resources` only turns the first page of resources and templates into tools | [llama_index#24738](https://github.com/run-llama/llama_index/issues/24738) | [PR #24739](https://github.com/run-llama/llama_index/pull/24739), open |
 | Vercel AI SDK `@ai-sdk/mcp` | `listResourceTemplates()` takes no cursor, so later pages of resource templates are unreachable | [vercel/ai#25881](https://github.com/vercel/ai/issues/25881) | [PR #25882](https://github.com/vercel/ai/pull/25882), open |
 | Gemini CLI | MCP prompts after the first page of `prompts/list` never become slash commands | [gemini-cli#30657](https://github.com/google-gemini/gemini-cli/issues/30657) | fix ready |
+| goose | MCP resources and prompts after the first page are never listed (agent `list_resources`, `/prompts`, `ui://` lookup) | [goose#14075](https://github.com/aaif-goose/goose/issues/14075) | fix ready |
 
 ## Client × scenario
 
