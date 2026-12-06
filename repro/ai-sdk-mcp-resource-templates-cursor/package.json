@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ai-sdk/mcp": "latest",
+    "@modelcontextprotocol/sdk": "^1"
+  }
+}
