@@ -26,7 +26,10 @@ export type Result = {
 };
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const SERVER = { command: 'npx', args: ['tsx', path.join(ROOT, 'server/server.ts')] };
+// SEAMS_SERVER_CMD='["node","server/paged_server.mjs"]' swaps in another stdio server (paging scenario).
+const SERVER: { command: string; args: string[] } = process.env.SEAMS_SERVER_CMD
+    ? (([command, ...args]: string[]) => ({ command, args: args.map(a => (a.startsWith('server/') ? path.join(ROOT, a) : a)) }))(JSON.parse(process.env.SEAMS_SERVER_CMD))
+    : { command: 'npx', args: ['tsx', path.join(ROOT, 'server/server.ts')] };
 const require = createRequire(import.meta.url);
 // Some packages don't export package.json, so walk up from the resolved entry point.
 const versionOf = (pkg: string) => {
@@ -402,6 +405,12 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const fields = await one('future_fields');
             const block = await one('future_block');
             return { ...base, outcome: `extra fields: ${fields.verdict}; unknown block: ${block.verdict}`, durationMs: fields.r.durationMs + block.r.durationMs, detail: { fields: fields.r, block: block.r } };
+        }
+        if (scenario === 'paging') {
+            // Run with SEAMS_SERVER_CMD='["node","server/paged_server.mjs"]': the tool is only on page 2 of tools/list.
+            const r = await settle(client.call('second_page_tool', {}), Math.min(capMs, 30_000));
+            const ok = r.state === 'resolved' && /second_page_tool ran/.test(JSON.stringify(r.value));
+            return { ...base, outcome: ok ? 'finds page-2 tool' : `page-2 tool missing: ${describe(r)}`, durationMs: r.durationMs, detail: r };
         }
         if (scenario === 'embedded') {
             // An embedded text resource next to a text block: does the resource text reach the caller?
