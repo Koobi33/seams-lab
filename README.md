@@ -48,6 +48,7 @@ Reported upstream. Status as of 2026-12-06.
 | CAMEL `MCPClient` | An embedded resource in a tool result reaches the agent without its text | [camel#4591](https://github.com/camel-ai/camel/issues/4591) | fix ready |
 | CAMEL `MCPClient` | Only the first page of a paginated `tools/list` is used; later tools are missing | [camel#4593](https://github.com/camel-ai/camel/issues/4593) | fix ready |
 | Cline SDK `@cline/core` | The stdio client never answers server requests (`ping`), and a server request that reuses a pending id settles the tool call with `undefined` | [cline#15990](https://github.com/cline/cline/issues/15990) | [PR #15991](https://github.com/cline/cline/pull/15991), open |
+| LiteLLM proxy (MCP gateway) | A client cancel of a stdio tool call on a stateful session hangs every later request in that session | [comment in litellm#46657](https://github.com/BerriAI/litellm/issues/46657#issuecomment-7460247041) | [PR #56678](https://github.com/BerriAI/litellm/pull/56678), open |
 
 ## Client × scenario
 
