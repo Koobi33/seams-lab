@@ -29,6 +29,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
     // timeoutcancel scenario: rmcp's own per-request timeout (PeerRequestOptions::with_timeout).
     let timeout = std::env::var("SEAMS_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()).map(std::time::Duration::from_millis);
+    // maxtimeout scenario: reset the timeout on progress (opt-in; max_total_timeout left at its default, none).
+    let reset_on_progress = std::env::var("SEAMS_PROGRESS_RESET").is_ok();
     out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read"]})).await;
 
     let mut tasks: HashMap<u64, tokio::task::JoinHandle<()>> = HashMap::new();
@@ -45,7 +47,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let result = match timeout {
                         Some(t) => async {
                             let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
-                            match client.send_request_with_option(request, PeerRequestOptions::with_timeout(t)).await?.await_response().await? {
+                            let opts = PeerRequestOptions::with_timeout(t);
+                            let opts = if reset_on_progress { opts.reset_timeout_on_progress() } else { opts };
+                            match client.send_request_with_option(request, opts).await?.await_response().await? {
                                 ServerResult::CallToolResult(r) => Ok(r),
                                 _ => Err(rmcp::ServiceError::UnexpectedResponse),
                             }

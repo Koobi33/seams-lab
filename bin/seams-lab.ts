@@ -181,7 +181,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             version: JSON.parse(readFileSync(path.join(ROOT, 'node_modules/@mcp-use/client/package.json'), 'utf8')).version,
             call: async (name, args, options) => {
                 if (!known.has(name)) throw new Error(`Unknown tool: ${name}`); // what NativeAdapter's dispatcher throws
-                return session.connector.callTool(name, args, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+                return session.connector.callTool(name, args, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }), ...(env.SEAMS_PROGRESS_RESET && { resetTimeoutOnProgress: true }) });
             },
             extra: {
                 'prompts.list': () => session.connector.listPrompts(),
@@ -207,8 +207,11 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const StdioMCPTransport = (stdio as Record<string, unknown>).StdioMCPTransport as typeof stdio.Experimental_StdioMCPTransport ?? stdio.Experimental_StdioMCPTransport;
         const mcp = await createMCPClient({ transport: target?.url ? { type: 'http', url: target.url } : new StdioMCPTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }) });
         const tools = await mcp.tools();
+        const version = versionOf('@ai-sdk/mcp');
         return {
-            version: versionOf('@ai-sdk/mcp'),
+            version,
+            // 1.x callTool takes no timeout (options: { abortSignal } only).
+            ...(version.startsWith('1.') && { unsupported: ['timeout'] }),
             // The tool's execute() takes no timeout; the client's own callTool does (timeoutcancel scenario).
             call: (name, args, options) =>
                 env.SEAMS_TIMEOUT_MS
@@ -227,7 +230,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     langchain: async (env, target) => {
         const { MultiServerMCPClient } = await import('@langchain/mcp-adapters');
         const lab = target?.url ? { transport: 'http' as const, url: target.url } : { transport: 'stdio' as const, ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' as const };
-        const client = new MultiServerMCPClient({ mcpServers: { lab }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        // maxtimeout: onProgress is the only progress option; it adds a progressToken.
+        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }) } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries((await client.getTools()).map(t => [t.name.replace(/^lab__?/, ''), t]));
         return {
             version: versionOf('@langchain/mcp-adapters'),
@@ -244,7 +248,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     },
     mastra: async (env, target) => {
         const { MCPClient } = await import('@mastra/mcp');
-        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> } }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
         return {
             version: versionOf('@mastra/mcp'),
@@ -358,7 +362,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         } else await client.connect(new StdioClientTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }));
         return {
             version: versionOf('@modelcontextprotocol/client'),
-            call: (name, args, options) => client.callTool({ name, arguments: args }, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) }),
+            call: (name, args, options) => client.callTool({ name, arguments: args }, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }), ...(env.SEAMS_PROGRESS_RESET && { resetTimeoutOnProgress: true, onprogress: () => {} }) }),
             // v2: list* without a cursor follows nextCursor to the end.
             extra: {
                 'prompts.list': () => client.listPrompts(),
@@ -478,7 +482,9 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     // That server writes its events where its own SEAMS_EVENT_LOG points; pass the same path here (emptied per run).
     const eventLog = targetUrl && process.env.SEAMS_EVENT_LOG ? (writeFileSync(process.env.SEAMS_EVENT_LOG, ''), process.env.SEAMS_EVENT_LOG) : path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
     // timeoutcancel: the client's own request timeout (SEAMS_TIMEOUT_MS overrides the 2 s default).
-    const timeoutEnv = scenario === 'timeoutcancel' ? { SEAMS_TIMEOUT_MS: process.env.SEAMS_TIMEOUT_MS ?? '2000' } : {};
+    const timeoutEnv = scenario === 'timeoutcancel' || scenario === 'maxtimeout' ? { SEAMS_TIMEOUT_MS: process.env.SEAMS_TIMEOUT_MS ?? '2000' } : {};
+    // maxtimeout: adapters turn on reset-on-progress where the client has it as an option.
+    if (scenario === 'maxtimeout') Object.assign(timeoutEnv, { SEAMS_PROGRESS_RESET: '1' });
     const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
     try {
@@ -636,6 +642,47 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const settled = r.state === 'pending' ? 'still pending at 15 s' : `${describe(r)} at ${r.durationMs} ms`;
             const outcome = `${cancels.length ? 'cancel sent' : 'no cancel'}; tool ${tool}; call ${settled}${calls.length > 1 ? `; tool called ${calls.length}x` : ''}`;
             return { ...base, outcome, durationMs: r.durationMs, detail: { client: r, timeoutMs: Number(process.env.SEAMS_TIMEOUT_MS ?? 2000), cancels, server } };
+        }
+        if (scenario === 'maxtimeout') {
+            // Spec 2025-11-25 lifecycle#timeouts: a client MAY reset its timeout on progress, but SHOULD always enforce
+            // a maximum. endless_progress reports progress every 500 ms and never returns. SEAMS_TIMEOUT_MS (2 s) goes
+            // through each client's public timeout; SEAMS_PROGRESS_RESET asks adapters to turn on reset-on-progress
+            // where it is an option. Then stray_progress checks progress for an unknown token and after the result.
+            if (client.unsupported?.includes('timeout')) return { ...base, outcome: 'no short timeout', durationMs: 0, detail: null };
+            const timeoutMs = Number(process.env.SEAMS_TIMEOUT_MS ?? 2000);
+            const noise: string[] = [];
+            const onNoise = (e: unknown) => noise.push(String(e instanceof Error ? e.message : e).slice(0, 200));
+            const logged: string[] = [];
+            const [err, warn] = [console.error, console.warn];
+            console.error = console.warn = (...a: unknown[]) => void logged.push(a.map(String).join(' ').slice(0, 200));
+            process.on('unhandledRejection', onNoise);
+            process.on('uncaughtException', onNoise);
+            const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+            try {
+                const r = await settle(client.call('endless_progress', {}), 35_000);
+                const token = /token=(\S+)/.exec(readServer().find(l => l.startsWith('endless_progress started')) ?? '')?.[1];
+                const s = Math.round(r.durationMs / 100) / 10;
+                const ended = r.state === 'pending' ? 'runs past 35 s (no max timeout)'
+                    : token === 'none' ? `no progress token (ends at ${s} s)`
+                    // +3 s: goose's round trip through the fake model adds ~2 s on top of its own timeout.
+                    : r.durationMs < timeoutMs + 3000 ? `no progress reset (ends at ${s} s)`
+                    : `ends at ${s} s (max timeout enforced)`;
+                const before = [noise.length, logged.length];
+                const stray = await settle(client.call('stray_progress', {}), 15_000);
+                await new Promise(res => setTimeout(res, 800));
+                const after = await settle(client.call('weather', { city: 'Oslo' }), 15_000);
+                const strayNoise = noise.slice(before[0]);
+                const strayLogs = logged.slice(before[1]).filter(l => /progress|token/i.test(l));
+                const afterOk = after.state === 'resolved' && errorShape(after.value) === 'success';
+                const strayOutcome = !afterOk ? `client broken after (${describe(after)})` : strayNoise.length ? `unhandled error: ${strayNoise[0].slice(0, 80)}` : strayLogs.length ? `logs: ${strayLogs[0].slice(0, 80)}` : 'ignored';
+                const server = readServer();
+                const outcome = `${ended}; stray progress: ${strayOutcome}${r.state === 'rejected' ? ` (${r.error.slice(0, 60)})` : ''}`;
+                return { ...base, outcome, durationMs: r.durationMs, detail: { timeoutMs, token, call: r, stray, after, noise, logged: logged.slice(0, 20), server } };
+            } finally {
+                [console.error, console.warn] = [err, warn];
+                process.off('unhandledRejection', onNoise);
+                process.off('uncaughtException', onNoise);
+            }
         }
         if (scenario === 'cancelhygiene') {
             // Cancellation rules (spec 2025-11-25): never cancel initialize or a request that already finished; after an

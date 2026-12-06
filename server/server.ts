@@ -162,6 +162,32 @@ const buildServer = (): McpServer => {
         }
     );
 
+    // maxtimeout scenario. 2025-11-25 lifecycle#timeouts: a client MAY reset its timeout on progress but SHOULD
+    // still enforce a maximum. This tool reports progress every 500 ms and never returns unless cancelled.
+    server.registerTool('endless_progress', { description: 'Report progress every 500 ms forever; stops only when cancelled', inputSchema: z.object({}) }, async (_args, ctx) => {
+        const token = ctx.mcpReq._meta?.progressToken;
+        const t0 = Date.now();
+        event(`endless_progress started pid=${process.pid} token=${token === undefined ? 'none' : JSON.stringify(token)}`);
+        for (let n = 1; !ctx.mcpReq.signal.aborted; n++) {
+            if (token !== undefined) await ctx.mcpReq.notify({ method: 'notifications/progress', params: { progressToken: token, progress: n } }).catch(() => {});
+            await new Promise(r => setTimeout(r, 500));
+        }
+        event(`endless_progress cancelled after ${Date.now() - t0} ms`);
+        return text('cancelled');
+    });
+    // Progress that references no active request: an unknown token now, and this call's own token 300 ms after the
+    // result (spec: progress MUST reference an active request; the receiver MAY ignore anything else).
+    server.registerTool('stray_progress', { description: 'Send progress notifications for an unknown token and after the result', inputSchema: z.object({}) }, async (_args, ctx) => {
+        const token = ctx.mcpReq._meta?.progressToken ?? ctx.mcpReq.id;
+        await server.server.notification({ method: 'notifications/progress', params: { progressToken: 'seams-unknown-token', progress: 1 } });
+        setTimeout(() => void server.server.notification({ method: 'notifications/progress', params: { progressToken: token, progress: 2 } }).then(
+            () => event(`stray_progress late notification sent token=${JSON.stringify(token)}`),
+            e => event(`stray_progress late notification failed: ${(e as Error).message}`)
+        ), 300);
+        event(`stray_progress unknown-token notification sent`);
+        return text('stray progress sent');
+    });
+
     // Probe tools for seams scenarios (agent/seams-probe.ts).
     server.registerTool(
         'big_output',
