@@ -65,6 +65,7 @@ Same MCP server, same scenario, default client settings unless noted.
 | 70 s job that reports progress every second | completes (no timeout by default) | rejects after 60 s; no `progressToken` sent | rejects after 60 s; no `progressToken` sent | completes, token sent | |
 | Result with a content block type from a newer spec, next to normal text | whole result rejected (`Invalid tools/call result`) | whole result rejected | whole result rejected | model gets an error instead of the text | |
 | Server asks the user mid-call (elicitation), client has no handler | refused at once, no hang | refused at once, no hang | refused at once, no hang | refused at once, no hang | |
+| Old server: answers `initialize` with 2024-11-05 or 2025-03-26, no `server/discover` | works (probes discover, falls back) | works (probes discover, falls back) | works | works | |
 
 Empty cells: not run yet.
 
