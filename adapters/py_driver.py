@@ -2,7 +2,8 @@
 
 Usage: python adapters/py_driver.py <pydantic-ai|openai-agents> '<server command as JSON list>'
 In:  {"op": "call", "id": 1, "name": "weather", "args": {...}} | {"op": "cancel", "id": 1} | {"op": "close"}
-Out: {"ready": true, "version": "..."} first, then {"id": 1, "ok": <value>} or {"id": 1, "error": "...", "kind": "..."}
+     | {"op": "extra", "id": 2, "method": "prompts.get", "arg": "name or URI"} (the client's prompts/resources API)
+Out: {"ready": true, "version": "...", "extras": [...]} first, then {"id": 1, "ok": <value>} or {"id": 1, "error": "...", "kind": "..."}
 Values are what the agent framework hands to the model, not the raw MCP result.
 """
 import asyncio
@@ -40,7 +41,14 @@ async def open_pydantic_ai():
     async def call(name, args):
         return await toolset.direct_call_tool(name, args)
 
-    return md.version("pydantic-ai-slim"), call, lambda: toolset.__aexit__(None, None, None)
+    extras = {
+        "prompts.list": toolset.list_prompts,
+        "prompts.get": toolset.get_prompt,
+        "resources.list": toolset.list_resources,
+        "resources.templates": toolset.list_resource_templates,
+        "resources.read": toolset.read_resource,
+    }
+    return md.version("pydantic-ai-slim"), call, lambda: toolset.__aexit__(None, None, None), extras
 
 
 async def open_openai_agents():
@@ -64,7 +72,14 @@ async def open_openai_agents():
             return {"status": "error", "text": result}
         return result
 
-    return md.version("openai-agents"), call, server.cleanup
+    extras = {
+        "prompts.list": server.list_prompts,
+        "prompts.get": server.get_prompt,
+        "resources.list": server.list_resources,
+        "resources.templates": server.list_resource_templates,
+        "resources.read": server.read_resource,
+    }
+    return md.version("openai-agents"), call, server.cleanup, extras
 
 
 async def open_adk():
@@ -145,7 +160,13 @@ async def open_adk():
             pass
         await toolset.close()
 
-    return md.version("google-adk"), call, close
+    # McpToolset reads a resource by name after looking it up in list_resources (LoadMcpResourceTool's path).
+    # Prompts: only McpInstructionProvider (get by name, no list), not driven.
+    extras = {
+        "resources.list": toolset.list_resources,
+        "resources.read": lambda uri: toolset.read_resource(uri.removeprefix("lab://")),
+    }
+    return md.version("google-adk"), call, close, extras
 
 
 async def open_crewai():
@@ -164,7 +185,7 @@ async def open_crewai():
         result = await client.call_tool_result(name, args)
         return {"content": result.content, "isError": result.is_error}
 
-    return md.version("crewai"), call, client.disconnect
+    return md.version("crewai"), call, client.disconnect, {"prompts.list": client.list_prompts, "prompts.get": client.get_prompt}
 
 
 async def open_llamaindex():
@@ -186,7 +207,24 @@ async def open_llamaindex():
     async def close():
         pass
 
-    return md.version("llama-index-tools-mcp"), call, close
+    # include_resources=True: McpToolSpec turns each listed resource into a tool for the agent.
+    async def resource_tools():
+        tools = await McpToolSpec(client=client, include_resources=True).to_tool_list_async()
+        return {t.metadata.name: t for t in tools if t.metadata.name not in ("first_page_tool", "second_page_tool")}
+
+    async def read(uri):
+        tool = (await resource_tools()).get(uri.removeprefix("lab://"))
+        if not tool:
+            raise KeyError(f"no resource tool for {uri}")
+        return {"text": (await tool.acall()).content}
+
+    extras = {
+        "prompts.list": client.list_prompts,
+        "prompts.get": client.get_prompt,
+        "resources.list": resource_tools,
+        "resources.read": read,
+    }
+    return md.version("llama-index-tools-mcp"), call, close, extras
 
 
 async def open_smolagents():
@@ -243,7 +281,19 @@ async def open_semantic_kernel():
         contents = await plugin.call_tool(name, **args)
         return {"text": "\n".join(str(c) for c in contents)}
 
-    return md.version("semantic-kernel"), call, plugin.close
+    # load_prompts (on by default) registers each listed prompt as a kernel function of the plugin.
+    from semantic_kernel.functions import KernelPlugin
+
+    def functions():
+        return KernelPlugin.from_object("lab", plugin).functions
+
+    async def get(name):
+        if name not in functions():
+            raise KeyError(f"no kernel function for prompt {name}")
+        return {"text": "\n".join(str(m) for m in await getattr(plugin, name)())}
+
+    extras = {"prompts.list": lambda: asyncio.sleep(0, list(functions())), "prompts.get": get}
+    return md.version("semantic-kernel"), call, plugin.close, extras
 
 
 async def open_haystack():
@@ -318,7 +368,15 @@ async def open_strands():
         others = [c for c in content if not (isinstance(c, dict) and set(c) == {"text"})]
         return {"text": text, "other": repr(others) if others else None, "structured": result.get("structuredContent")}
 
-    return md.version("strands-agents"), call, lambda: asyncio.to_thread(client.stop, None, None, None)
+    # Public sync API; list_* take an explicit pagination_token.
+    extras = {
+        "prompts.list": lambda: asyncio.to_thread(client.list_prompts_sync),
+        "prompts.get": lambda name: asyncio.to_thread(client.get_prompt_sync, name, {}),
+        "resources.list": lambda: asyncio.to_thread(client.list_resources_sync),
+        "resources.templates": lambda: asyncio.to_thread(client.list_resource_templates_sync),
+        "resources.read": lambda uri: asyncio.to_thread(client.read_resource_sync, uri),
+    }
+    return md.version("strands-agents"), call, lambda: asyncio.to_thread(client.stop, None, None, None), extras
 
 
 async def open_camel():
@@ -378,7 +436,23 @@ async def open_mcp_use():
             return {"status": "error", "text": out.get("details"), "error": out["error"]}
         return {"text": out} if isinstance(out, str) else {"content": out}
 
-    return md.version("mcp-use"), call, client.close_all_sessions
+    # What MCPAgent hands the model besides tools: one tool per listed resource and per listed prompt.
+    async def as_tools(kind):
+        return {t.name: t for t in await getattr(LangChainAdapter(), f"create_{kind}")(client)}
+
+    async def use(kind, name, args):
+        tool = (await as_tools(kind)).get(name)
+        if not tool:
+            raise KeyError(f"no {kind} tool named {name}")
+        return {"content": await tool.ainvoke(args)}
+
+    extras = {
+        "prompts.list": lambda: as_tools("prompts"),
+        "prompts.get": lambda name: use("prompts", name, {}),
+        "resources.list": lambda: as_tools("resources"),
+        "resources.read": lambda uri: use("resources", uri.removeprefix("lab://"), {"uri": uri}),
+    }
+    return md.version("mcp-use"), call, client.close_all_sessions, extras
 
 
 async def open_agentscope():
@@ -403,13 +477,14 @@ async def open_agentscope():
 
 
 async def main():
-    version, call, close = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
-    out({"ready": True, "version": version})
+    version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
+    extras = more[0] if more else {}
+    out({"ready": True, "version": version, "extras": list(extras)})
     tasks = {}
 
-    async def run(req_id, name, args):
+    async def run(req_id, name, args, method=None):
         try:
-            out({"id": req_id, "ok": await call(name, args)})
+            out({"id": req_id, "ok": await (extras[method](*([name] if name else [])) if method else call(name, args))})
         except asyncio.CancelledError:
             out({"id": req_id, "error": "cancelled", "kind": "CancelledError"})
         except BaseException as e:  # report everything the framework raises, including ExceptionGroup
@@ -422,6 +497,8 @@ async def main():
         msg = json.loads(line)
         if msg["op"] == "call":
             tasks[msg["id"]] = asyncio.create_task(run(msg["id"], msg["name"], msg["args"]))
+        elif msg["op"] == "extra":
+            tasks[msg["id"]] = asyncio.create_task(run(msg["id"], msg.get("arg"), None, msg["method"]))
         elif msg["op"] == "cancel" and msg["id"] in tasks:
             tasks[msg["id"]].cancel()
         elif msg["op"] == "close":

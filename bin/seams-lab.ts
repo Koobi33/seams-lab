@@ -14,7 +14,10 @@ export type Client = {
     close(): Promise<void>;
     // Scenarios this client has no way to drive (e.g. goose has no per-call cancel).
     unsupported?: string[];
+    // pagingprompts/pagingresources: the client's own public prompts/resources API, where it has one.
+    extra?: Partial<Record<Extra, (arg?: string) => Promise<unknown>>>;
 };
+export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read';
 export type Result = {
     client: string;
     clientVersion: string;
@@ -54,17 +57,17 @@ async function driverClient(command: string, args: string[], env: Record<string,
     const proc = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
     const lines = createInterface({ input: proc.stdout! });
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-    let ready: (v: { version: string }) => void;
+    let ready: (v: { version: string; extras: Extra[] }) => void;
     let failStart: (e: Error) => void;
-    const started = new Promise<{ version: string }>((res, rej) => ((ready = res), (failStart = rej)));
+    const started = new Promise<{ version: string; extras: Extra[] }>((res, rej) => ((ready = res), (failStart = rej)));
     lines.on('line', line => {
-        let msg: { ready?: boolean; version?: string; id?: number; ok?: unknown; error?: string; kind?: string };
+        let msg: { ready?: boolean; version?: string; extras?: Extra[]; id?: number; ok?: unknown; error?: string; kind?: string };
         try {
             msg = JSON.parse(line);
         } catch {
             return; // a library printed to stdout
         }
-        if (msg.ready) return ready({ version: msg.version ?? 'unknown' });
+        if (msg.ready) return ready({ version: msg.version ?? 'unknown', extras: msg.extras ?? [] });
         const p = pending.get(msg.id!);
         if (!p) return;
         pending.delete(msg.id!);
@@ -76,11 +79,19 @@ async function driverClient(command: string, args: string[], env: Record<string,
         for (const p of pending.values()) p.reject(new Error(`driver exited with code ${code}`));
         pending.clear();
     });
-    const { version } = await started;
+    const { version, extras } = await started;
     let nextId = 1;
     const send = (msg: object) => proc.stdin!.write(JSON.stringify(msg) + '\n');
+    const request = (msg: object) =>
+        new Promise((resolve, reject) => {
+            const id = nextId++;
+            pending.set(id, { resolve, reject });
+            send({ ...msg, id });
+        });
     return {
         version,
+        // Driver ops for the client's prompts/resources API: {"op": "extra", "method": "prompts.get", "arg": "..."}.
+        extra: Object.fromEntries(extras.map(method => [method, (arg?: string) => request({ op: 'extra', method, arg })])),
         call: (name, callArgs, options) =>
             new Promise((resolve, reject) => {
                 const id = nextId++;
@@ -121,7 +132,10 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const sibling = path.resolve(ROOT, '../aaif-goose__goose/target/release/goose');
         const bin = process.env.SEAMS_GOOSE ?? (existsSync(sibling) ? sibling : 'goose');
         const ext = target?.url ? ['--with-streamable-http-extension', target.url] : undefined;
-        return { ...(await gooseClient(bin, [SERVER.command, ...SERVER.args], env, ext)), unsupported: ['cancel'] };
+        const c = await gooseClient(bin, [SERVER.command, ...SERVER.args], env, ext);
+        // The agent's own resource tools (extensionmanager list_resources/read_resource). Prompts are CLI slash commands only.
+        const extra = { 'resources.list': () => c.call('list_resources', { extension_name: 'lab' }), 'resources.read': (uri?: string) => c.call('read_resource', { uri, extension_name: 'lab' }) };
+        return { ...c, extra, unsupported: ['cancel'] };
     },
     // LiteLLM proxy as an MCP gateway in front of the stdio server (adapters/litellm.ts). Stdio scenarios only.
     litellm: async (env, target) => {
@@ -169,6 +183,13 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 if (!known.has(name)) throw new Error(`Unknown tool: ${name}`); // what NativeAdapter's dispatcher throws
                 return session.connector.callTool(name, args, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
             },
+            extra: {
+                'prompts.list': () => session.connector.listPrompts(),
+                'prompts.get': name => session.connector.getPrompt(name!, {}),
+                'resources.list': () => session.connector.listAllResources(),
+                'resources.templates': () => session.connector.listResourceTemplates(),
+                'resources.read': uri => session.connector.readResource(uri!)
+            },
             close: () => client.closeAllSessions()
         };
     },
@@ -193,6 +214,13 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 env.SEAMS_TIMEOUT_MS
                     ? mcp.callTool({ name, arguments: args, options: { timeout: Number(env.SEAMS_TIMEOUT_MS), signal: options?.signal } })
                     : tools[name].execute!(args, { toolCallId: name, messages: [], abortSignal: options?.signal } as never),
+            extra: {
+                'prompts.list': () => mcp.experimental_listPrompts(),
+                'prompts.get': name => mcp.experimental_getPrompt({ name: name! }),
+                'resources.list': () => mcp.listResources(),
+                'resources.templates': () => mcp.listResourceTemplates(),
+                'resources.read': uri => mcp.readResource({ uri: uri! })
+            },
             close: () => mcp.close()
         };
     },
@@ -205,6 +233,12 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             version: versionOf('@langchain/mcp-adapters'),
             call: (name, args, options) =>
                 tools[name].invoke({ type: 'tool_call', id: `tc-${name}`, name: tools[name].name, args }, { signal: options?.signal } as never),
+            // No prompts API in @langchain/mcp-adapters.
+            extra: {
+                'resources.list': () => client.listResources('lab'),
+                'resources.templates': () => client.listResourceTemplates('lab'),
+                'resources.read': uri => client.readResource('lab', uri!)
+            },
             close: () => client.close()
         };
     },
@@ -215,6 +249,13 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         return {
             version: versionOf('@mastra/mcp'),
             call: (name, args, options) => tools[name].execute(args, { abortSignal: options?.signal }),
+            extra: {
+                'prompts.list': () => mcp.prompts.list(),
+                'prompts.get': name => mcp.prompts.get({ serverName: 'lab', name: name! }),
+                'resources.list': () => mcp.resources.list(),
+                'resources.templates': () => mcp.resources.templates(),
+                'resources.read': uri => mcp.resources.read('lab', uri!)
+            },
             close: () => mcp.disconnect()
         };
     },
@@ -234,6 +275,21 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         return {
             version: versionOf('@genkit-ai/mcp'),
             call: (name, args, options) => tools[name](args, { abortSignal: options?.signal }),
+            // Prompts and resources as Genkit registers them for generate(): looked up by name in the client's own lists.
+            extra: {
+                'prompts.list': async () => (await mcp.getActivePrompts(ai)).map(p => p.ref.name),
+                'prompts.get': async name => {
+                    const p = await mcp.getPrompt(ai, name!);
+                    if (!p) throw new Error(`getPrompt returned undefined for ${name}`);
+                    return p.render({});
+                },
+                'resources.list': async () => (await mcp.getActiveResources(ai)).map((r: any) => r.__action.name),
+                'resources.read': async uri => {
+                    const r = (await mcp.getActiveResources(ai)).find((a: any) => a.__action.metadata?.resource?.uri === uri || a.__action.name === `lab/${uri!.replace('lab://', '')}`) as any;
+                    if (!r) throw new Error(`resource not listed: ${uri}`);
+                    return r({ uri });
+                }
+            },
             close: () => mcp.disable(),
             // @genkit-ai/mcp has no request timeout option; calls use the SDK's 60 s default.
             unsupported: ['timeout']
@@ -252,6 +308,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             version: versionOf('@cline/core'),
             // What a Cline MCP tool's execute() runs (createMcpTools in @cline/core).
             call: (name, args, options) => manager.callTool({ serverName: 'lab', toolName: name, arguments: args, context: { agentId: 'seams', iteration: 0, signal: options?.signal } }) as any,
+            // @cline/core has readResource by URI and no prompts or list API.
+            extra: { 'resources.read': uri => manager.readResource({ serverName: 'lab', uri: uri! }) },
             close: () => manager.dispose()
         };
     },
@@ -273,6 +331,20 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 const result = await tools[name].build(args).execute({ abortSignal: options?.signal ?? new AbortController().signal });
                 return result.error ? { status: 'error', text: JSON.stringify(result.llmContent).slice(0, 2000) } : result.llmContent;
             },
+            // What the CLI registers: prompts become slash commands, resources go to the @-mention registry that read_mcp_resource uses.
+            extra: {
+                'prompts.list': async () => (await core.discoverPrompts('lab', mcp, ctx)).map((p: any) => p.name),
+                'prompts.get': async name => {
+                    const p = (await core.discoverPrompts('lab', mcp, ctx)).find((x: any) => x.name === name);
+                    if (!p) throw new Error(`prompt not discovered: ${name}`);
+                    return p.invoke({});
+                },
+                'resources.list': async () => (await core.discoverResources('lab', mcp, ctx)).map((r: any) => r.uri),
+                'resources.read': async uri => {
+                    if (!(await core.discoverResources('lab', mcp, ctx)).some((r: any) => r.uri === uri)) throw new Error(`resource not discovered: ${uri}`);
+                    return mcp.readResource({ uri: uri! });
+                }
+            },
             close: () => mcp.close()
         };
     },
@@ -287,6 +359,14 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         return {
             version: versionOf('@modelcontextprotocol/client'),
             call: (name, args, options) => client.callTool({ name, arguments: args }, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) }),
+            // v2: list* without a cursor follows nextCursor to the end.
+            extra: {
+                'prompts.list': () => client.listPrompts(),
+                'prompts.get': name => client.getPrompt({ name: name! }),
+                'resources.list': () => client.listResources(),
+                'resources.templates': () => client.listResourceTemplates(),
+                'resources.read': uri => client.readResource({ uri: uri! })
+            },
             close: () => client.close()
         };
     }
@@ -491,6 +571,31 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const r = await settle(client.call('second_page_tool', {}), Math.min(capMs, 30_000));
             const ok = r.state === 'resolved' && /second_page_tool ran/.test(JSON.stringify(r.value));
             return { ...base, outcome: ok ? 'finds page-2 tool' : `page-2 tool missing: ${describe(r)}`, durationMs: r.durationMs, detail: r };
+        }
+        if (scenario === 'pagingprompts' || scenario === 'pagingresources') {
+            // Same paged server: prompts/list, resources/list and resources/templates/list put second_page_* on page 2.
+            // Spec 2025-11-25 server/utilities/pagination: cursors are opaque; a missing nextCursor means the end.
+            // Each step goes through the client's own public API (Client.extra); a client without one is skipped.
+            const steps: [string, Extra, string | undefined, RegExp][] =
+                scenario === 'pagingprompts'
+                    ? [['list', 'prompts.list', undefined, /second_page_prompt/], ['get', 'prompts.get', 'second_page_prompt', /second_page_prompt text/]]
+                    : [
+                          ['list', 'resources.list', undefined, /second_page_resource/],
+                          ['templates', 'resources.templates', undefined, /second_page_template/],
+                          ['read', 'resources.read', 'lab://second_page_resource', /second_page_resource text/]
+                      ];
+            const have = steps.filter(([, method]) => client.extra?.[method]);
+            if (!have.length) return { ...base, outcome: `no ${scenario === 'pagingprompts' ? 'prompts' : 'resources'} API`, durationMs: 0, detail: null };
+            const detail: Record<string, Settled> = {};
+            const parts = [];
+            for (const [label, method, arg, want] of have) {
+                const r = await settle(client.extra![method]!(arg), Math.min(capMs, 30_000));
+                detail[label] = r;
+                const text = JSON.stringify(r.state === 'resolved' ? r.value : '');
+                const verdict = r.state !== 'resolved' ? describe(r) : want.test(text) ? 'ok' : label === 'get' || label === 'read' ? `page-2 item missing (${text.slice(0, 60)})` : /first_page/.test(text) ? (/nextCursor|next_cursor/.test(text) ? 'page 1 + nextCursor (caller pages)' : 'page 1 only') : `empty (${text.slice(0, 60)})`;
+                parts.push(`${label}: ${verdict}`);
+            }
+            return { ...base, outcome: parts.join('; '), durationMs: Object.values(detail).reduce((a, r) => a + r.durationMs, 0), detail };
         }
         if (scenario === 'embedded') {
             // An embedded text resource next to a text block: does the resource text reach the caller?

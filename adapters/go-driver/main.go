@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -70,7 +71,7 @@ func main() {
 	if ms, err := strconv.Atoi(os.Getenv("SEAMS_TIMEOUT_MS")); err == nil {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
-	out(map[string]any{"ready": true, "version": sdkVersion()})
+	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read"}})
 
 	var mu sync.Mutex
 	cancels := map[int]context.CancelFunc{}
@@ -82,6 +83,9 @@ func main() {
 			ID   int            `json:"id"`
 			Name string         `json:"name"`
 			Args map[string]any `json:"args"`
+			// op "extra": the prompts/resources API (method "prompts.get" etc., arg the name or URI).
+			Method string `json:"method"`
+			Arg    string `json:"arg"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &msg) != nil {
 			continue
@@ -108,6 +112,15 @@ func main() {
 				}
 				out(map[string]any{"id": id, "ok": res})
 			}(msg.ID, msg.Name, msg.Args)
+		case "extra":
+			go func(id int, method, arg string) {
+				res, err := extra(ctx, session, method, arg)
+				if err != nil {
+					out(map[string]any{"id": id, "error": err.Error(), "kind": fmt.Sprintf("%T", err)})
+					return
+				}
+				out(map[string]any{"id": id, "ok": res})
+			}(msg.ID, msg.Method, msg.Arg)
 		case "cancel":
 			mu.Lock()
 			if c, ok := cancels[msg.ID]; ok {
@@ -120,4 +133,32 @@ func main() {
 		}
 	}
 	session.Close()
+}
+
+// The SDK's iterators (Prompts, Resources, ResourceTemplates) follow nextCursor; that is what a host lists with.
+func all[T any](seq iter.Seq2[T, error]) ([]T, error) {
+	var items []T
+	for v, err := range seq {
+		if err != nil {
+			return items, err
+		}
+		items = append(items, v)
+	}
+	return items, nil
+}
+
+func extra(ctx context.Context, s *mcp.ClientSession, method, arg string) (any, error) {
+	switch method {
+	case "prompts.list":
+		return all(s.Prompts(ctx, nil))
+	case "prompts.get":
+		return s.GetPrompt(ctx, &mcp.GetPromptParams{Name: arg})
+	case "resources.list":
+		return all(s.Resources(ctx, nil))
+	case "resources.templates":
+		return all(s.ResourceTemplates(ctx, nil))
+	case "resources.read":
+		return s.ReadResource(ctx, &mcp.ReadResourceParams{URI: arg})
+	}
+	return nil, fmt.Errorf("unknown extra %q", method)
 }

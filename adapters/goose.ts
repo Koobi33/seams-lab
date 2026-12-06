@@ -89,7 +89,9 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
             : { enabled: true, type: 'stdio', name: 'lab', cmd: serverCmd[0], args: serverCmd.slice(1), envs: env, timeout: timeoutS, description: 'seams-lab' };
         writeFileSync(path.join(root, 'config/config.yaml'), `extensions:\n  lab: ${JSON.stringify(ext)}\n`);
     }
-    const extFlags = timeoutS ? [] : ['--no-profile', ...(extension ?? ['--with-extension', `lab:${serverCmd.join(' ')}`])];
+    // SEAMS_GOOSE_BUILTIN adds bundled extensions (pagingresources: extensionmanager, which owns list_resources/read_resource).
+    const builtin = process.env.SEAMS_GOOSE_BUILTIN ? ['--with-builtin', process.env.SEAMS_GOOSE_BUILTIN] : [];
+    const extFlags = timeoutS ? [] : ['--no-profile', ...(extension ?? ['--with-extension', `lab:${serverCmd.join(' ')}`]), ...builtin];
     const proc = spawn(goose, ['run', '--no-session', '--max-turns', '10000', ...extFlags, '-t', 'Run the tools you are asked to.'], {
         env: {
             ...process.env,

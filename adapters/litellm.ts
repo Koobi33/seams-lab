@@ -31,7 +31,8 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
     );
     const proxy = spawn(path.join(root, '.venv-litellm/bin/litellm'), ['--config', config, '--port', String(port)], {
         // timeoutcancel scenario: the gateway's own timeout toward the upstream server, in seconds.
-        env: { ...process.env, LITELLM_ENABLE_MCP_STDIO: 'true', ...(env.SEAMS_TIMEOUT_MS && { LITELLM_MCP_CLIENT_TIMEOUT: String(Number(env.SEAMS_TIMEOUT_MS) / 1000) }) },
+        // A salt key is what lets the gateway continue a paginated listing (documented: no key, no continuation).
+        env: { LITELLM_SALT_KEY: 'seams-lab-salt', ...process.env, LITELLM_ENABLE_MCP_STDIO: 'true', ...(env.SEAMS_TIMEOUT_MS && { LITELLM_MCP_CLIENT_TIMEOUT: String(Number(env.SEAMS_TIMEOUT_MS) / 1000) }) },
         stdio: 'ignore',
         detached: true
     });
@@ -52,6 +53,14 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
                 signal: options?.signal,
                 ...(process.env.SEAMS_LITELLM_PROGRESS === '1' && { onprogress: (p: unknown) => console.error('[progress]', JSON.stringify(p)), resetTimeoutOnProgress: true })
             }),
+        // The gateway's MCP endpoint, read with the TS SDK v2 client (follows nextCursor itself); names get the "lab-" prefix.
+        extra: {
+            'prompts.list': () => client.listPrompts(),
+            'prompts.get': (name?: string) => client.getPrompt({ name: `lab-${name}` }),
+            'resources.list': () => client.listResources(),
+            'resources.templates': () => client.listResourceTemplates(),
+            'resources.read': (uri?: string) => client.readResource({ uri: uri! })
+        },
         close: async () => {
             await client.close().catch(() => {});
             try {
