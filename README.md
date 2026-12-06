@@ -54,6 +54,7 @@ Reported upstream. Status as of 2026-12-06.
 | Vercel AI SDK `@ai-sdk/mcp` | `listResourceTemplates()` takes no cursor, so later pages of resource templates are unreachable | [vercel/ai#25881](https://github.com/vercel/ai/issues/25881) | [PR #25882](https://github.com/vercel/ai/pull/25882), open |
 | Gemini CLI | MCP prompts after the first page of `prompts/list` never become slash commands | [gemini-cli#30657](https://github.com/google-gemini/gemini-cli/issues/30657) | fix ready |
 | goose | MCP resources and prompts after the first page are never listed (agent `list_resources`, `/prompts`, `ui://` lookup) | [goose#14075](https://github.com/aaif-goose/goose/issues/14075) | fix ready |
+| Pydantic AI `MCPToolset` | On 2026-07-28 servers the cached tool, resource and prompt lists never refresh: the toolset never opens `subscriptions/listen` | [pydantic-ai#16369](https://github.com/pydantic/pydantic-ai/issues/16369) | fix ready |
 
 ## Client × scenario
 
