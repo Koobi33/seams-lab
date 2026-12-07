@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +72,37 @@ func elicitHandler() func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResul
 	}
 }
 
+// sampling scenario (SEAMS_SAMPLING=1): answer like sampleAnswer in bin/seams-lab.ts. The tools variant of the
+// handler, so the client declares sampling.tools; nil otherwise (no sampling capability).
+func samplingHandler() func(context.Context, *mcp.CreateMessageWithToolsRequest) (*mcp.CreateMessageWithToolsResult, error) {
+	if os.Getenv("SEAMS_SAMPLING") == "" {
+		return nil
+	}
+	re := regexp.MustCompile(`seams-case=(\w+)`)
+	return func(_ context.Context, req *mcp.CreateMessageWithToolsRequest) (*mcp.CreateMessageWithToolsResult, error) {
+		b, _ := json.Marshal(req.Params)
+		var raw map[string]any
+		json.Unmarshal(b, &raw)
+		msgs, _ := json.Marshal(raw["messages"])
+		m := re.FindStringSubmatch(string(msgs))
+		if m == nil {
+			m = []string{"", ""}
+		}
+		if m[1] == "throw" {
+			return nil, errors.New("seams sampling boom")
+		}
+		for _, k := range []string{"messages", "_meta", "task"} {
+			delete(raw, k)
+		}
+		echo, _ := json.Marshal(raw)
+		var content mcp.Content = &mcp.TextContent{Text: "seams-echo " + base64.RawURLEncoding.EncodeToString(echo)}
+		if m[1] == "image" {
+			content = &mcp.ImageContent{Data: []byte("fakepng"), MIMEType: "image/png"}
+		}
+		return &mcp.CreateMessageWithToolsResult{Role: "assistant", Model: "seams-fake-model", StopReason: "endTurn", Content: []mcp.Content{content}}, nil
+	}
+}
+
 func main() {
 	ctx := context.Background()
 	var transport mcp.Transport
@@ -99,7 +131,8 @@ func main() {
 		ResourceListChangedHandler: func(context.Context, *mcp.ResourceListChangedRequest) {
 			out(map[string]any{"event": map[string]any{"kind": "list_changed"}})
 		},
-		ElicitationHandler: elicitHandler(),
+		ElicitationHandler:            elicitHandler(),
+		CreateMessageWithToolsHandler: samplingHandler(),
 	})
 	if uri := os.Getenv("SEAMS_ROOTS_URI"); uri != "" {
 		client.AddRoots(&mcp.Root{URI: uri, Name: "proj a"})

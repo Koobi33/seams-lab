@@ -180,8 +180,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     'mcp-use-ts': async (env, target) => {
         process.env.MCP_USE_ANONYMIZED_TELEMETRY = 'false';
         const { MCPClient } = await import('@mcp-use/client');
-        // roots: the server entry's "roots" list; session.setRoots changes it and notifies.
-        const lab = { ...(target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }), ...(env.SEAMS_ELICIT && { onElicitation: elicitAnswer }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
+        // roots: the server entry's "roots" list; session.setRoots changes it and notifies. sampling: onSampling.
+        const lab = { ...(target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }), ...(env.SEAMS_ELICIT && { onElicitation: elicitAnswer }), ...(env.SEAMS_SAMPLING && { onSampling: sampleAnswer }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
         const client = MCPClient.fromDict({ mcpServers: { lab } });
         const session = await client.createSession('lab');
         const known = new Set(session.connector.tools.map(t => t.name));
@@ -431,7 +431,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
         // roots: capabilities.roots + a roots/list handler (serves the 2026-07-28 embedded request too), sendRootsListChanged.
         let roots = env.SEAMS_ROOTS_DIR ? rootsOf([env.SEAMS_ROOTS_DIR]) : undefined;
-        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT || env.SEAMS_ROOTS ? { capabilities: { ...(env.SEAMS_ELICIT && { elicitation: { form: {} } }), ...(roots && { roots: { listChanged: true } }) }, versionNegotiation: { mode: 'auto' } } : undefined);
+        // sampling: capabilities.sampling (with tools) + a sampling/createMessage handler (serves the 2026-07-28 embedded request too).
+        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT || env.SEAMS_ROOTS || env.SEAMS_SAMPLING ? { capabilities: { ...(env.SEAMS_ELICIT && { elicitation: { form: {} } }), ...(roots && { roots: { listChanged: true } }), ...(env.SEAMS_SAMPLING && { sampling: { tools: {} } }) }, versionNegotiation: { mode: 'auto' } } : undefined);
+        if (env.SEAMS_SAMPLING) client.setRequestHandler('sampling/createMessage', req => sampleAnswer(req.params as never) as never);
         // elicit2: one handler serves both eras (2026-07-28 inputRequired is fulfilled through it and retried).
         if (env.SEAMS_ELICIT) client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
         if (roots) client.setRequestHandler('roots/list', () => ({ roots: roots!.map(({ uri, name }) => ({ uri, name })) }));
@@ -720,6 +722,110 @@ async function runRoots(client: Client, base: Omit<Result, 'outcome' | 'duration
     return { ...base, outcome: parts.join('; '), durationMs: first.r.durationMs, detail: { first, change, server: readServer().filter(l => /list_roots|roots\/|response id/.test(l)) } };
 }
 
+// sampling scenario: what every adapter's sampling handler answers. The case is in the first message
+// ("seams-case=<case>"); the echo is base64url JSON of the params the handler got, minus messages, so it survives
+// any quoting on the way back. Drivers in other languages implement the same table.
+export const SAMPLE_PNG = Buffer.from('fakepng').toString('base64');
+export const sampleEcho = (params: Record<string, unknown>) => {
+    const { messages, _meta, task, ...rest } = params;
+    return `seams-echo ${Buffer.from(JSON.stringify(rest)).toString('base64url')}`;
+};
+export async function sampleAnswer(params: Record<string, any>): Promise<Record<string, unknown>> {
+    const c = /seams-case=(\w+)/.exec(JSON.stringify(params.messages ?? ''))?.[1] ?? '';
+    if (c === 'throw') throw new Error('seams sampling boom');
+    const content = c === 'image' ? { type: 'image', data: SAMPLE_PNG, mimeType: 'image/png' } : { type: 'text', text: sampleEcho(params) };
+    return { role: 'assistant', content, model: 'seams-fake-model', stopReason: 'endTurn' };
+}
+
+// Spec 2025-11-25 client/sampling: a client that supports sampling MUST declare `sampling` (and `sampling.tools`
+// to get tool-enabled requests); the result is role/content/model (stopReason optional); the client SHOULD let a
+// human review the request. No capability: the server MUST NOT send; JSON-RPC answer for an unknown method is
+// -32601 (the sampling page itself names no code). 2026-07-28: sampling deprecated (SEP-2577), an embedded
+// inputRequired request, capability per request, and "the client MUST respect maxTokens".
+// Cases: basic, params (every optional field reaches the handler), throw (an error, no hang), image result,
+// tools (tools/toolChoice; needs sampling.tools). samplingnone: no handler configured, the server sends anyway.
+async function runSampling(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, configured: boolean): Promise<Result> {
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    const jsonAfter = (t: string, key: string) => {
+        const at = t.indexOf(`${key}={`);
+        if (at < 0) return undefined;
+        let depth = 0, end = at + key.length + 1;
+        for (; end < t.length; end++) {
+            depth += t[end] === '{' ? 1 : t[end] === '}' ? -1 : 0;
+            if (depth === 0) break;
+        }
+        try {
+            return JSON.parse(t.slice(at + key.length + 1, end + 1)) as Record<string, any>;
+        } catch {
+            return undefined;
+        }
+    };
+    const ask = async (c: string, force = false) => {
+        const r = await settle(client.call('sample_case', { case: c, ...(force && { force: true }) }), 25_000);
+        const t = (r.state === 'resolved' ? JSON.stringify(r.value) : r.state === 'rejected' ? r.error : '').replace(/\\+"/g, '"');
+        const era = /sampling era=(\S+)/.exec(t)?.[1];
+        const caps = /caps=(\S+?) (?:sent|error|skipped)/.exec(t)?.[1];
+        const sent = jsonAfter(t, 'sent');
+        const result = jsonAfter(t, 'result');
+        const echoB64 = /seams-echo ([A-Za-z0-9_-]+)/.exec(t)?.[1];
+        let echo: Record<string, unknown> | undefined;
+        try {
+            echo = echoB64 ? JSON.parse(Buffer.from(echoB64, 'base64url').toString()) : undefined;
+        } catch {}
+        const error = /error code=(\S+) ([^"]*)/.exec(t);
+        const label = r.state === 'pending' ? 'hangs' : result ? 'result' : error ? `error ${error[1]} ${error[2].slice(0, 70)}` : /skipped/.test(t) ? 'skipped (no capability)' : `caller: ${describe(r)} ${t.slice(0, 140)}`;
+        return { r, era, caps, sent, result, echo, label, raw: t.slice(0, 600) };
+    };
+    type Asked = Awaited<ReturnType<typeof ask>>;
+    // (a) required fields: role, content, model (stopReason is optional).
+    const shape = (a: Asked, wantType: string) => {
+        if (!a.result) return a.label;
+        const res = a.result, content = Array.isArray(res.content) ? res.content[0] : res.content;
+        const bad = [res.role !== 'assistant' && `role ${JSON.stringify(res.role)}`, typeof res.model !== 'string' && 'no model', content?.type !== wantType && `content ${JSON.stringify(content).slice(0, 60)}`].filter(Boolean);
+        return bad.length ? bad.join(', ') : `ok${res.stopReason ? '' : ' (no stopReason)'}`;
+    };
+    // (b) fidelity: every field the server sent (but messages) as the handler saw it; key order doesn't matter.
+    const canon = (v: unknown): string => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v));
+    const fidelity = (a: Asked) => {
+        if (!a.result) return a.label;
+        if (!a.echo) return `no echo in result (${shape(a, 'text')})`;
+        const diffs = Object.entries(a.sent ?? {}).filter(([k]) => k !== 'messages').flatMap(([k, v]) => {
+            const got = a.echo![k];
+            if (got === undefined) return [`${k} dropped`];
+            return canon(got) === canon(v) ? [] : [`${k} ${canon(got).slice(0, 90)}`];
+        });
+        return diffs.length ? diffs.join(', ') : 'ok';
+    };
+    const t0 = Date.now();
+    const cases: Record<string, string> = {};
+    const first = await ask('basic');
+    const era = first.era ?? 'unknown';
+    const parts = [`era ${era} caps ${first.caps ?? '?'}`];
+    if (!configured || /skipped/.test(first.label)) {
+        // (d) No handler (or no sampling API at all): the server sends anyway; -32601 expected.
+        const forced = await ask('basic', true);
+        const code = /^error (\S+)/.exec(forced.label)?.[1];
+        if (/Cannot request input 's'/.test(forced.raw)) forced.label = 'not sent (the 2026-07-28 server SDK will not embed it without the capability)';
+        cases.forced = first.caps && first.caps !== 'null' ? `declares sampling unconfigured, answers ${forced.result ? shape(forced, 'text') : forced.label}` : code === '-32601' ? 'ok -32601' : code ? `wrong code ${forced.label}` : forced.result ? `answers without capability (${shape(forced, 'text')})` : forced.label;
+        if (configured) parts.push('no sampling API');
+        parts.push(`forced: ${cases.forced}`);
+        return { ...base, outcome: parts.join('; '), durationMs: Date.now() - t0, detail: { first, forced, server: readServer().filter(l => /sample_case|response id/.test(l)) } };
+    }
+    cases.basic = shape(first, 'text');
+    const params = await ask('params');
+    cases.params = fidelity(params);
+    const thrown = await ask('throw');
+    cases.throw = thrown.result ? `result instead of error (${shape(thrown, 'text')})` : thrown.label;
+    const image = await ask('image');
+    cases.image = image.result ? shape(image, 'image') + (JSON.stringify(image.result).includes(SAMPLE_PNG) ? '' : ', data changed') : image.label;
+    // (e) tools: sent even without sampling.tools (the server MUST NOT; this shows what the client does with it).
+    const tools = await ask('tools', true);
+    const toolsDeclared = /"tools"/.test(first.caps ?? '');
+    cases.tools = `${toolsDeclared ? 'declared' : 'not declared'}; ${tools.result ? (tools.echo ? (tools.echo.tools ? `tools reach handler${canon(tools.echo.tools) === canon(tools.sent?.tools) ? '' : ` changed ${canon(tools.echo.tools).slice(0, 90)}`}${canon(tools.echo.toolChoice) === canon(tools.sent?.toolChoice) ? '' : `, toolChoice ${canon(tools.echo.toolChoice)}`}` : 'tools dropped before handler') : `result ${shape(tools, 'text')}`) : tools.label}`;
+    const outcome = parts.concat(Object.entries(cases).map(([k, v]) => `${k}: ${v}`)).join('; ');
+    return { ...base, outcome, durationMs: Date.now() - t0, detail: { first, params, thrown, image, tools, server: readServer().filter(l => /sample_case|response id/.test(l)) } };
+}
+
 export async function runScenario(clientName: string, scenario: string, capMs = 75_000): Promise<Result> {
     const make = CLIENTS[clientName];
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
@@ -741,6 +847,9 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     // rootsnone is 2025-era only: -32601 is defined there, and on 2026-07-28 the server SDK won't ask without the capability.
     const rootsDirs = /^roots/.test(scenario) ? ['proj a', 'proj b'].map(d => path.join(realpathSync(mkdtempSync(path.join(tmpdir(), 'seams roots-'))), d)) : [];
     rootsDirs.forEach(d => mkdirSync(d));
+    // sampling / samplinglegacy (2025 era forced): adapters with a sampling API register sampleAnswer (SEAMS_SAMPLING=1).
+    // samplingnone: no handler, 2025 era (-32601 is a JSON-RPC answer; 2026-07-28 has no server-to-client requests).
+    if (/^sampling/.test(scenario)) Object.assign(timeoutEnv, { ...(scenario !== 'samplingnone' && { SEAMS_SAMPLING: '1' }), ...(scenario !== 'sampling' && { SEAMS_LEGACY_ONLY: '1' }) });
     if (rootsDirs.length) Object.assign(timeoutEnv, { SEAMS_ROOTS: scenario === 'rootsnone' ? 'none' : 'on', ...(scenario !== 'rootsnone' && { SEAMS_ROOTS_DIR: rootsDirs[0], SEAMS_ROOTS_URI: pathToFileURL(rootsDirs[0]).href }), ...(scenario !== 'roots' && { SEAMS_LEGACY_ONLY: '1' }) });
     const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
@@ -1104,6 +1213,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
         }
         if (scenario === 'elicit2' || scenario === 'elicit2legacy') return await runElicit2(client, base, eventLog, capMs);
         if (rootsDirs.length) return await runRoots(client, base, eventLog, rootsDirs, scenario !== 'rootsnone');
+        if (/^sampling/.test(scenario)) return await runSampling(client, base, eventLog, scenario !== 'samplingnone');
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));
             const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');

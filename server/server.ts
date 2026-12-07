@@ -34,6 +34,24 @@ async function listFiles(dir: string): Promise<string[]> {
     return out;
 }
 
+// sampling scenario: the createMessage params per case. "params" and "tools" carry every optional field, so the
+// runner can check what reached the client's handler (bin/seams-lab.ts sampleAnswer echoes them back; replies carry sent=).
+const SAMPLE_FULL = {
+    systemPrompt: 'seams system prompt',
+    temperature: 0.7,
+    stopSequences: ['SEAMS_STOP'],
+    metadata: { seams: 'meta-1' },
+    modelPreferences: { hints: [{ name: 'seams-hint' }], costPriority: 0.1, speedPriority: 0.2, intelligencePriority: 0.9 },
+    includeContext: 'none'
+};
+const SAMPLE_TOOLS = { tools: [{ name: 'seams_lookup', description: 'Look up a word', inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } }], toolChoice: { mode: 'auto' } };
+const SAMPLE_PARAMS = (c: string) => ({
+    messages: [{ role: 'user', content: { type: 'text', text: `seams-case=${c}` } }],
+    maxTokens: c === 'params' || c === 'tools' ? 77 : 64,
+    ...((c === 'params' || c === 'tools') && SAMPLE_FULL),
+    ...(c === 'tools' && SAMPLE_TOOLS)
+});
+
 // Request ids of slow_task calls with ignoreCancel: the SDK must not abort them, or it drops their result.
 const ignoreCancel = new Set<unknown>();
 
@@ -156,6 +174,39 @@ const buildServer = (): McpServer => {
                 const err = e as { code?: number; message: string };
                 event(`list_roots error code=${err.code} ${err.message}`);
                 return text(`roots era=legacy caps=${caps} error code=${err.code ?? 'none'} ${err.message.slice(0, 200)}`);
+            }
+        }
+    );
+
+    // sampling scenario. 2025-11-25 client/sampling: a raw sampling/createMessage (no SDK validation of the result;
+    // `force` sends it to a client without the capability). 2026-07-28 (sampling deprecated, SEP-2577): inputRequired
+    // with an embedded sampling/createMessage, capability in the request envelope. The tool reports the raw answer.
+    server.registerTool(
+        'sample_case',
+        { description: 'Ask the client for one LLM completion and report the raw answer', inputSchema: z.object({ case: z.string(), force: z.boolean().nullish() }) },
+        async ({ case: c, force }, ctx) => {
+            const params = SAMPLE_PARAMS(c);
+            if (server.server.getNegotiatedProtocolVersion() === '2026-07-28') {
+                const env = ctx.mcpReq.envelope as Record<string, { sampling?: unknown }> | undefined;
+                const caps = JSON.stringify(env?.['io.modelcontextprotocol/clientCapabilities']?.sampling ?? null);
+                const answer = ctx.mcpReq.inputResponses?.s;
+                if (answer !== undefined) {
+                    event(`sample_case ${c} retry answer=${JSON.stringify(answer).slice(0, 300)}`);
+                    return text(`sampling era=2026-07-28 caps=${caps} sent=${JSON.stringify(params)} result=${JSON.stringify(answer)}`);
+                }
+                if (caps === 'null' && !force) return text(`sampling era=2026-07-28 caps=null skipped`);
+                return inputRequired({ inputRequests: { s: inputRequired.createMessage(params as never) }, requestState: `sample-${c}` });
+            }
+            const caps = JSON.stringify(server.server.getClientCapabilities()?.sampling ?? null);
+            if (caps === 'null' && !force) return text(`sampling era=legacy caps=null skipped`);
+            try {
+                const r = await ctx.mcpReq.send({ method: 'sampling/createMessage', params } as never, { timeout: 10_000 });
+                event(`sample_case ${c} answered ${JSON.stringify(r).slice(0, 300)}`);
+                return text(`sampling era=legacy caps=${caps} sent=${JSON.stringify(params)} result=${JSON.stringify(r)}`);
+            } catch (e) {
+                const err = e as { code?: number; message: string };
+                event(`sample_case ${c} error code=${err.code} ${err.message}`);
+                return text(`sampling era=legacy caps=${caps} error code=${err.code ?? 'none'} ${err.message.slice(0, 200)}`);
             }
         }
     );

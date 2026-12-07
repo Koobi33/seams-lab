@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rmcp::{
     ClientHandler, RoleClient, ServiceExt,
     model::{
-        CallToolRequest, CallToolRequestParams, ClientConfig, ListRootsResult, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam,
+        CallToolRequest, CallToolRequestParams, ClientConfig, CreateMessageRequestParams, CreateMessageResult, ListRootsResult, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam,
         ServerNotification, ServerResult, SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
     },
     service::{ClientLifecycleMode, ClientServiceExt, NotificationContext, PeerRequestOptions, RequestContext},
@@ -27,7 +27,22 @@ async fn out(stdout: &Arc<Mutex<tokio::io::Stdout>>, v: Value) {
 // elicit2 scenario (SEAMS_ELICIT=1): declare form elicitation and answer like elicitAnswer in bin/seams-lab.ts.
 // roots scenario (SEAMS_ROOTS_URI): declare roots with listChanged and answer with the current list; None keeps
 // rmcp's defaults (no roots capability, the trait's default list_roots).
-struct Lab(Arc<Mutex<tokio::io::Stdout>>, bool, Option<Arc<Mutex<Vec<Value>>>>);
+// sampling scenario (SEAMS_SAMPLING=1): declare sampling with tools and answer like sampleAnswer in bin/seams-lab.ts;
+// off keeps the trait's default create_message (-32601).
+struct Lab(Arc<Mutex<tokio::io::Stdout>>, bool, Option<Arc<Mutex<Vec<Value>>>>, bool);
+
+// base64url without padding, for the sampling echo (sampleEcho in bin/seams-lab.ts).
+fn b64url(bytes: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut s = String::new();
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..=c.len() {
+            s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    s
+}
 
 impl ClientHandler for Lab {
     fn get_info(&self) -> ClientConfig {
@@ -39,6 +54,9 @@ impl ClientHandler for Lab {
         if self.2.is_some() {
             caps["roots"] = json!({"listChanged": true});
         }
+        if self.3 {
+            caps["sampling"] = json!({"tools": {}});
+        }
         config.capabilities = serde_json::from_value(caps).expect("capabilities");
         config
     }
@@ -48,6 +66,23 @@ impl ClientHandler for Lab {
             // Same as ClientHandler's default list_roots (rmcp 3.12.1 src/handler/client.rs:107).
             None => Ok(ListRootsResult::default()),
         }
+    }
+    async fn create_message(&self, params: CreateMessageRequestParams, _: RequestContext<RoleClient>) -> Result<CreateMessageResult, ErrorData> {
+        if !self.3 {
+            return Err(ErrorData::method_not_found::<rmcp::model::CreateMessageRequestMethod>());
+        }
+        let mut raw = serde_json::to_value(&params).unwrap_or_default();
+        let case = raw["messages"].to_string().split("seams-case=").nth(1).map(|t| t.chars().take_while(|c| c.is_alphanumeric()).collect::<String>()).unwrap_or_default();
+        if case == "throw" {
+            return Err(ErrorData::internal_error("seams sampling boom", None));
+        }
+        if let Some(m) = raw.as_object_mut() {
+            for k in ["messages", "_meta", "task"] {
+                m.remove(k);
+            }
+        }
+        let content = if case == "image" { json!({"type": "image", "data": "ZmFrZXBuZw==", "mimeType": "image/png"}) } else { json!({"type": "text", "text": format!("seams-echo {}", b64url(raw.to_string().as_bytes()))}) };
+        serde_json::from_value(json!({"role": "assistant", "content": content, "model": "seams-fake-model", "stopReason": "endTurn"})).map_err(|e| ErrorData::internal_error(e.to_string(), None))
     }
     async fn create_elicitation(&self, request: ElicitRequestParams, _: RequestContext<RoleClient>) -> Result<ElicitResult, ErrorData> {
         let message = match &request {
@@ -83,9 +118,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cmd.args(&cmd_line[1..]).stderr(std::process::Stdio::null());
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
     let roots = std::env::var("SEAMS_ROOTS_URI").ok().map(|uri| Arc::new(Mutex::new(vec![json!({"uri": uri, "name": "proj a"})])));
-    let lab = Lab(stdout.clone(), std::env::var("SEAMS_ELICIT").is_ok(), roots.clone());
+    let lab = Lab(stdout.clone(), std::env::var("SEAMS_ELICIT").is_ok(), roots.clone(), std::env::var("SEAMS_SAMPLING").is_ok());
     // elicit2: rmcp's Auto lifecycle (server/discover, legacy fallback), so 2026-07-28 MRTR is exercised where offered.
-    let client = Arc::new(if lab.1 || lab.2.is_some() {
+    let client = Arc::new(if lab.1 || lab.2.is_some() || lab.3 {
         lab.serve_with_lifecycle(TokioChildProcess::new(cmd)?, ClientLifecycleMode::Auto { preferred_versions: vec![ProtocolVersion::V_2026_07_28], legacy_version: None }).await?
     } else {
         lab.serve(TokioChildProcess::new(cmd)?).await?

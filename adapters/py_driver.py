@@ -78,6 +78,47 @@ async def elicit_fastmcp(message, response_type, params, context):
     return ElicitResult(action=action, content=content)
 
 
+SAMPLING = os.environ.get("SEAMS_SAMPLING") == "1"
+
+
+def mcp_type(name):
+    try:
+        import mcp_types as t
+    except ImportError:
+        import mcp.types as t
+    return getattr(t, name)
+
+
+def sample_echo(rest):
+    """sampling scenario: the same echo as sampleEcho in bin/seams-lab.ts (base64url JSON of the params, no messages)."""
+    import base64
+
+    return "seams-echo " + base64.urlsafe_b64encode(json.dumps(rest, separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def sample_case(text):
+    import re
+
+    m = re.search(r"seams-case=(\w+)", text or "")
+    return m.group(1) if m else ""
+
+
+async def sample_callback(context, params):
+    """sampling scenario: the MCP SDK's SamplingFnT, same table as sampleAnswer in bin/seams-lab.ts."""
+    raw = params.model_dump(by_alias=True, exclude_none=True, mode="json")
+    case = sample_case(json.dumps(raw.get("messages")))
+    if case == "throw":
+        raise RuntimeError("seams sampling boom")
+    rest = {k: v for k, v in raw.items() if k not in ("messages", "_meta", "meta", "task")}
+    content = {"type": "image", "data": "ZmFrZXBuZw==", "mimeType": "image/png"} if case == "image" else {"type": "text", "text": sample_echo(rest)}
+    return mcp_type("CreateMessageResult").model_validate({"role": "assistant", "content": content, "model": "seams-fake-model", "stopReason": "endTurn"})
+
+
+async def sample_fastmcp(messages, params, context):
+    """FastMCP's SamplingHandler (langchain.mcp takes a FastMCP Client)."""
+    return await sample_callback(context, params)
+
+
 def out(obj):
     sys.stdout.write(json.dumps(obj, default=str) + "\n")
     sys.stdout.flush()
@@ -139,6 +180,21 @@ async def open_pydantic_ai():
     subs = Subs()
     # roots: MCPToolset(roots=...) takes a RootsHandler; changes go out through its FastMCP client.
     roots_kw = {"roots": lambda ctx: list(root_uris)} if root_uris else {}
+    # sampling: MCPToolset(sampling_model=...) with a FunctionModel standing in for the LLM; it echoes what the model
+    # gets (settings and system prompt), so fields pydantic-ai does not hand to a model show up as dropped.
+    if SAMPLING:
+        from pydantic_ai.messages import ModelResponse, SystemPromptPart, TextPart, UserPromptPart
+        from pydantic_ai.models.function import FunctionModel
+
+        def fake_model(messages, info):
+            parts = [p for m in messages for p in getattr(m, "parts", [])]
+            if sample_case(" ".join(str(getattr(p, "content", "")) for p in parts if isinstance(p, UserPromptPart))) == "throw":
+                raise RuntimeError("seams sampling boom")
+            ms = info.model_settings or {}
+            seen = {"maxTokens": ms.get("max_tokens"), "temperature": ms.get("temperature"), "stopSequences": ms.get("stop_sequences"), "systemPrompt": "".join(p.content for p in parts if isinstance(p, SystemPromptPart)) or None}
+            return ModelResponse(parts=[TextPart(sample_echo({k: v for k, v in seen.items() if v is not None}))])
+
+        roots_kw["sampling_model"] = FunctionModel(fake_model, model_name="seams-fake-model")
     if isinstance(server_cmd, dict):
         toolset = MCPToolset(server_cmd["url"], message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}), **roots_kw)
     else:
@@ -239,7 +295,9 @@ async def open_adk():
     else:
         # ADK uses this as the stdio session read timeout too (5 s by default).
         params = StdioConnectionParams(server_params=StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env), **opt("timeout"))
-    toolset = McpToolset(connection_params=params, **({"elicitation_callback": elicit_callback} if ELICIT else {}))
+    # sampling: sampling_callback plus sampling_capabilities (declares sampling.tools).
+    sampling_kw = {"sampling_callback": sample_callback, "sampling_capabilities": mcp_type("SamplingCapability").model_validate({"tools": {}})} if SAMPLING else {}
+    toolset = McpToolset(connection_params=params, **({"elicitation_callback": elicit_callback} if ELICIT else {}), **sampling_kw)
     agent = LlmAgent(name="lab", model=ScriptedLlm(), tools=[toolset])
     runner = InMemoryRunner(agent=agent, app_name="seams")
     session = await runner.session_service.create_session(app_name="seams", user_id="u")
@@ -307,9 +365,9 @@ async def open_llamaindex():
     from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
 
     if isinstance(server_cmd, dict):
-        client = BasicMCPClient(server_cmd["url"], **opt("timeout"))
+        client = BasicMCPClient(server_cmd["url"], **opt("timeout"), **({"sampling_callback": sample_callback} if SAMPLING else {}))
     else:
-        client = BasicMCPClient(server_cmd[0], args=server_cmd[1:], env=env, **opt("timeout"))
+        client = BasicMCPClient(server_cmd[0], args=server_cmd[1:], env=env, **opt("timeout"), **({"sampling_callback": sample_callback} if SAMPLING else {}))
     tools = {t.metadata.name: t for t in await McpToolSpec(client=client).to_tool_list_async()}
 
     async def call(name, args):
@@ -385,10 +443,33 @@ async def open_agno():
 async def open_semantic_kernel():
     from semantic_kernel.connectors.mcp import MCPStdioPlugin, MCPStreamableHttpPlugin
 
+    # sampling: a Kernel with a fake chat service (echoes the settings and system prompt it gets) and
+    # sampling_auto_approve (SK denies sampling without a consent callback). SK always declares sampling.
+    sk_kw = {}
+    if SAMPLING:
+        from semantic_kernel import Kernel
+        from semantic_kernel.connectors.ai.chat_completion_client_base import ChatCompletionClientBase
+        from semantic_kernel.connectors.ai.open_ai import OpenAIChatPromptExecutionSettings
+        from semantic_kernel.contents import AuthorRole, ChatMessageContent
+
+        class FakeChat(ChatCompletionClientBase):
+            def get_prompt_execution_settings_class(self):
+                return OpenAIChatPromptExecutionSettings
+
+            async def _inner_get_chat_message_contents(self, chat_history, settings):
+                if sample_case(" ".join(str(m.content) for m in chat_history.messages)) == "throw":
+                    raise RuntimeError("seams sampling boom")
+                system = next((str(m.content) for m in chat_history.messages if m.role == AuthorRole.SYSTEM), None)
+                seen = {"maxTokens": getattr(settings, "max_completion_tokens", None) or getattr(settings, "max_tokens", None), "temperature": getattr(settings, "temperature", None), "stopSequences": getattr(settings, "stop", None), "systemPrompt": system}
+                return [ChatMessageContent(role=AuthorRole.ASSISTANT, content=sample_echo({k: v for k, v in seen.items() if v is not None}))]
+
+        kernel = Kernel()
+        kernel.add_service(FakeChat(ai_model_id="seams-fake-model", service_id="default"))
+        sk_kw = {"kernel": kernel, "sampling_auto_approve": True}
     if isinstance(server_cmd, dict):
-        plugin = MCPStreamableHttpPlugin(name="lab", url=server_cmd["url"], **opt("request_timeout", int(TIMEOUT or 0)))
+        plugin = MCPStreamableHttpPlugin(name="lab", url=server_cmd["url"], **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
     else:
-        plugin = MCPStdioPlugin(name="lab", command=server_cmd[0], args=server_cmd[1:], env=env, **opt("request_timeout", int(TIMEOUT or 0)))
+        plugin = MCPStdioPlugin(name="lab", command=server_cmd[0], args=server_cmd[1:], env=env, **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
     await plugin.connect()
 
     async def call(name, args):
@@ -525,7 +606,8 @@ async def open_langchain_py():
     # by default the adapter answers with a LangGraph interrupt, driven in call() below.
     own = ELICIT and os.environ.get("SEAMS_ELICIT_LC") == "legacy"
     # roots: a FastMCP Client with roots= (a RootsHandler), which MCPAdapter accepts in place of a target.
-    fc = Client(target, **opt("timeout"), **({"elicitation_handler": elicit_fastmcp} if own else {}), **({"roots": lambda ctx: list(root_uris)} if root_uris else {})) if TIMEOUT or own or root_uris else None
+    # sampling: a FastMCP Client with sampling_handler (langchain.mcp has no sampling option of its own).
+    fc = Client(target, **opt("timeout"), **({"elicitation_handler": elicit_fastmcp} if own else {}), **({"roots": lambda ctx: list(root_uris)} if root_uris else {}), **({"sampling_handler": sample_fastmcp} if SAMPLING else {})) if TIMEOUT or own or root_uris or SAMPLING else None
     adapter = MCPAdapter(fc or target)
     await adapter.__aenter__()
     tools = {t.name: t for t in await adapter.list_tools()}
@@ -578,7 +660,7 @@ async def open_mcp_use():
     lab = {"url": server_cmd["url"]} if isinstance(server_cmd, dict) else {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
     subs = Subs()
     # roots: MCPClient(roots=[Root]); connector.set_roots changes them and sends roots/list_changed.
-    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}), **({"roots": mcp_roots()} if root_uris else {}))
+    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}), **({"roots": mcp_roots()} if root_uris else {}), **({"sampling_callback": sample_callback} if SAMPLING else {}))
     tools = {t.name: t for t in await LangChainAdapter().create_tools(client)}
 
     async def call(name, args):
