@@ -62,6 +62,7 @@ Reported upstream. Status as of 2026-12-07.
 | Genkit `@genkit-ai/mcp` | MCP prompts drop audio, `resource_link` and embedded resource content | [genkit#7519](https://github.com/genkit-ai/genkit/issues/7519) | |
 | MCP TypeScript SDK | The stdio client doesn't notice a server closing stdout; pending requests wait for the timeout (inherited by every client built on it) | [typescript-sdk#3285](https://github.com/modelcontextprotocol/typescript-sdk/issues/3285) | fix ready |
 | Vercel AI SDK `@ai-sdk/mcp` | stdio call hangs forever after the server closes stdout; `close()` never ends stdin or sends SIGKILL | [vercel/ai#25946](https://github.com/vercel/ai/issues/25946) | |
+| goose | On macOS a stdio extension that ignores stdin EOF keeps running after goose exits (no SIGTERM or SIGKILL) | [goose#14100](https://github.com/aaif-goose/goose/issues/14100) | |
 
 ## Client × scenario
 
