@@ -46,3 +46,19 @@ sdk-session     2026-07-28  tools: toolset.list_tools() has late_tool=False, cli
 
 A FastMCP 4.1.8 server (advertises `listChanged: false`, answers listen with "Method not found") still
 works through `fastmcp-ctx` with the fix: `SERVER_PYTHON=<venv with fastmcp==4.1.8>/bin/python python repro.py fastmcp-ctx`.
+
+## Edge cases: pydantic/pydantic-ai#16397 (3c145eb) vs its base 31cff767
+
+`edge_server.py` is an MCP Python SDK 2.3.0 `MCPServer` over stdio with middleware on `subscriptions/listen`;
+`python edge.py <case>` drives it (fastmcp-slim 4.2.5). Two runs each, same output.
+
+```
+all         base: tools/resources/prompts stale    PR: all three fresh
+end         base: stale                            PR: warns "listener ... ended", stops caching (silently added tool shows up)
+refuse      base: no listen                        PR: connects in 0.4 s, warns, keeps caching
+noack       base: no listen                        PR: connects in 5.4 s, warns with an empty reason, keeps caching
+fastmcp418  both: listChanged=false, no listen request, no warning, ctx.send_notification still refreshes
+```
+
+Normal exit and re-enter leave no tasks and no warnings (`python -X dev`); a killed server gives the
+"ended unexpectedly" warning and drops the cache.
