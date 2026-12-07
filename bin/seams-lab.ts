@@ -983,7 +983,9 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
                 // The SDK refuses ping on a 2026-07-28 connection; "Not connected": a client that opens a session per
                 // call closed it before the idle ping went out. Neither is a missing answer.
                 const lines = server.filter(l => l.startsWith(`ping ${label} `) && !/not supported by the negotiated protocol|Not connected/.test(l));
-                if (!lines.length) return server.some(l => l.startsWith(`ping ${label} `) && /Not connected/.test(l)) ? 'session closed first' : 'not sent';
+                // A 2025 session with no idle ping line at all: the stdio server exited on EOF before its timer fired.
+                const closed = server.some(l => l.startsWith(`ping ${label} `) && /Not connected/.test(l)) || (label === 'idle' && versions.length > 0);
+                if (!lines.length) return closed ? 'session closed first' : 'not sent';
                 // On HTTP the idle ping goes over the GET stream, which a client MAY skip; the server then drops it.
                 if (label === 'idle' && targetUrl && !server.some(l => / GET stream$/.test(l))) return 'no GET stream (allowed)';
                 const ok = lines.map(l => /answered in (\d+) ms/.exec(l)?.[1]).filter(Boolean);

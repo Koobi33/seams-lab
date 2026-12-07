@@ -359,7 +359,8 @@ const buildServer = (): McpServer => {
     // Idle variant: one ping 500 ms after notifications/initialized (2025 era only; 2026-07-28 has no initialize).
     server.server.oninitialized = () => {
         event(`initialized pid=${process.pid} version=${server.server.getNegotiatedProtocolVersion()}`);
-        setTimeout(() => void pingClient('idle', () => server.server.request({ method: 'ping' }, { timeout: 5000 })), 500);
+        // unref: a stdio server must still exit on stdin EOF; a gateway that spawns one per call (LiteLLM) waits for it.
+        setTimeout(() => void pingClient('idle', () => server.server.request({ method: 'ping' }, { timeout: 5000 })), 500).unref();
     };
 
     server.registerTool('read_doc', { description: 'Read the FAQ document', inputSchema: z.object({}) }, async () => ({
