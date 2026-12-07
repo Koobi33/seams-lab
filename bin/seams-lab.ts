@@ -148,7 +148,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const ext = target?.url ? ['--with-streamable-http-extension', target.url] : undefined;
         const c = await gooseClient(bin, [SERVER.command, ...SERVER.args], env, ext);
         // The agent's own resource tools (extensionmanager list_resources/read_resource). Prompts are CLI slash commands only.
-        const extra = { 'resources.list': () => c.call('list_resources', { extension_name: 'lab' }), 'resources.read': (uri?: string) => c.call('read_resource', { uri, extension_name: 'lab' }) };
+        // goose names a --with-streamable-http-extension after its URL (127.0.0.1:3333/mcp -> 127_0_0_1_3333_mcp).
+        const name = target?.url ? (({ host, pathname }) => `${host}${pathname}`.replace(/[^A-Za-z0-9]+/g, '_'))(new URL(target.url)) : 'lab';
+        const extra = { 'resources.list': () => c.call('list_resources', { extension_name: name }), 'resources.read': (uri?: string) => c.call('read_resource', { uri, extension_name: name }) };
         return { ...c, extra, unsupported: ['cancel'] };
     },
     // LiteLLM proxy as an MCP gateway in front of the stdio server (adapters/litellm.ts). Stdio scenarios only.
@@ -367,7 +369,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 'roots.set': arg => mcp.updateRoots((JSON.parse(arg!) as { uri: string; name: string }[]).map(({ uri, name }) => ({ uri, name }))),
                 'resources.list': async () => (await mcp.getActiveResources(ai)).map((r: any) => r.__action.name),
                 'resources.read': async uri => {
-                    const r = (await mcp.getActiveResources(ai)).find((a: any) => a.__action.metadata?.resource?.uri === uri || a.__action.name === `lab/${uri!.replace('lab://', '')}`) as any;
+                    const all = (await mcp.getActiveResources(ai)) as any[];
+                    // resblob: a templated URI resolves the way generate() resolves a resource part, via the action's matcher.
+                    const r = all.find((a: any) => a.__action.metadata?.resource?.uri === uri || a.__action.name === `lab/${uri!.replace('lab://', '')}`) ?? all.find((a: any) => a.matches?.({ uri }));
                     if (!r) throw new Error(`resource not listed: ${uri}`);
                     return r({ uri });
                 }
@@ -1119,6 +1123,106 @@ async function runLogging(client: Client, base: Omit<Result, 'outcome' | 'durati
 // result has at most 100 values, optional total and hasMore. Cases: (e) prompt argument and resource template
 // argument; (f) 100 of 250 (total, hasMore reach the caller) and a server that breaks the maximum with 150;
 // (g) a dependent argument with context.arguments.
+// resblob scenario (SEAMS_RESBLOB=1), spec 2025-11-25 server/resources: contents are text or blob (base64), mimeType
+// optional, one read may return several contents; templates per RFC 6570; 2026-07-28: a miss answers -32602 with
+// data.uri, clients SHOULD also accept -32002. Every read goes through the client's own read API (Client.extra), so for
+// agent-facing adapters (goose, LlamaIndex, mcp-use, Genkit) the value is what the model gets. A blob counts as intact
+// when some byte string in that value (base64, data URL, {"$bytes"}, Uint8Array) has the sha256 the server logged.
+// (a) PNG 49 KB, (b) 4 KB blob without mimeType, (c) text + blob in one read, (d) 5 MB blob, (e) lab://items/{id}
+// listed and read with id "a b/c?#%" expanded per RFC 6570 (the URI must reach the server unchanged), (f) misses:
+// lab://missing (-32602 + data.uri) and lab://missing_old (-32002), then a tool call still works.
+async function runResBlob(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, capMs: number): Promise<Result> {
+    const { createHash } = await import('node:crypto');
+    const ex = client.extra ?? {};
+    const read = ex['resources.read'];
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    if (!read) return { ...base, outcome: 'no resources API', durationMs: 0, detail: null };
+    const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex').slice(0, 16);
+    // Every byte string the value carries, however the client shaped it.
+    const blobs = (v: unknown, out: Buffer[] = [], depth = 0): Buffer[] => {
+        if (depth > 12 || v == null) return out;
+        if (typeof v === 'string') {
+            const data = /^data:[^,]*;base64,(.*)$/s.exec(v)?.[1];
+            if (data) out.push(Buffer.from(data, 'base64'));
+            else if (v.length >= 64 && /^[A-Za-z0-9+/_=-]+$/.test(v)) out.push(Buffer.from(v, 'base64'));
+            else if (v.length >= 64) for (const w of v.split(/[^A-Za-z0-9+/=]/)) if (w.length >= 64) out.push(Object.assign(Buffer.from(w, 'base64'), { inText: true })); // base64 inside a text dump (a matchAll overflows the stack on MBs)
+        } else if (v instanceof Uint8Array) out.push(Buffer.from(v));
+        else if (typeof v === 'object') {
+            const o = v as Record<string, unknown>;
+            if (typeof o.$bytes === 'string') out.push(Buffer.from(o.$bytes, 'base64'));
+            else if (Array.isArray(v) && v.length >= 64 && v.every(x => typeof x === 'number')) out.push(Buffer.from(v as number[]));
+            else for (const x of Object.values(o)) blobs(x, out, depth + 1);
+        }
+        return out;
+    };
+    // Detail without multi-MB strings.
+    const preview = (v: unknown): unknown => JSON.parse(JSON.stringify(v ?? null, (_k, x) => (typeof x === 'string' && x.length > 200 ? `${x.slice(0, 60)}...<${x.length} chars>` : x instanceof Uint8Array || (x?.type === 'Buffer' && Array.isArray(x.data)) ? `<${x.length ?? x.data.length} bytes>` : x)));
+    const flat = (v: unknown) => {
+        try {
+            return JSON.stringify(v, (_k, x) => (x instanceof Uint8Array ? '<bytes>' : x)) ?? '';
+        } catch {
+            return String(v);
+        }
+    };
+    const served = (uri: string) => {
+        const l = readServer().filter(x => x.startsWith(`resblob read ${uri} `)).pop() ?? '';
+        return { sha: /sha=(\w+)/.exec(l)?.[1], bytes: Number(/bytes=(\d+)/.exec(l)?.[1]) };
+    };
+    const short = (r: Settled) => (r.state === 'rejected' ? `fails: ${r.error.replace(/\s+/g, ' ').slice(0, 90)}` : r.state);
+    const detail: Record<string, unknown> = {};
+    // One blob read: intact, altered (what length came back), or missing (and what came instead).
+    const blobCase = async (label: string, uri: string, timeout = 30_000) => {
+        const r = await settle(read(uri), Math.min(capMs, timeout));
+        detail[label] = r.state === 'resolved' ? { ...r, value: preview(r.value) } : r;
+        if (r.state !== 'resolved') return { r, text: short(r) };
+        const want = served(uri);
+        const got = blobs(r.value);
+        const s = flat(r.value);
+        const mime = /"mime_?[tT]ype"\s*:\s*"([^"]*)"|"contentType"\s*:\s*"([^"]*)"|data:([^;,]*);base64/.exec(s)?.slice(1).find(x => x !== undefined);
+        const hits = got.filter(b => sha(b) === want.sha);
+        const hit = hits.length > 0;
+        // inText: found only as base64 inside a longer text (a repr or str() of the result), not as its own value.
+        const text = hit ? (hits.every(b => (b as { inText?: boolean }).inText) ? 'intact, as base64 inside text' : 'intact') : got.length ? `altered (${got.map(b => b.length).sort((a, b) => b - a)[0]} of ${want.bytes} bytes)` : `blob missing (${s.replace(/\s+/g, ' ').slice(0, 70)})`;
+        return { r, text: `${text}${mime !== undefined && label !== 'multi' ? ` mime=${mime || '""'}` : ''}${label === 'large' ? ` in ${r.durationMs} ms` : ''}`, hit, s };
+    };
+    const a = await blobCase('png', 'lab://png');
+    const b = await blobCase('nomime', 'lab://nomime');
+    const c = await blobCase('multi', 'lab://multi');
+    const cText = c.r.state !== 'resolved' ? c.text : `text ${/multi text part/.test(c.s!) ? 'kept' : 'LOST'}, blob ${c.text}`;
+    const d = await blobCase('large', 'lab://large', 60_000);
+    // (e)
+    const ID = 'a b/c?#%';
+    const EXP = `lab://items/${encodeURIComponent(ID)}`; // RFC 6570 simple expansion: lab://items/a%20b%2Fc%3F%23%25
+    let listed = '';
+    if (ex['resources.templates']) {
+        const t = await settle(ex['resources.templates'](), 15_000);
+        listed = t.state !== 'resolved' ? `templates ${short(t)}; ` : /lab:\/\/items\/\{id\}/.test(flat(t.value)) ? '' : 'template NOT listed; ';
+    }
+    const mark = readServer().length;
+    const e = await settle(read(EXP), Math.min(capMs, 15_000));
+    detail.template = e.state === 'resolved' ? { ...e, value: preview(e.value) } : e;
+    const window = readServer().slice(mark);
+    const raw = window.map(l => /^resblob read template raw=(.*) id=/.exec(l)?.[1]).find(Boolean);
+    // A client that binds the template to some other URI reads that one instead.
+    const other = !raw && window.map(l => /^resblob read (?:miss )?(lab:\/\/\S+)/.exec(l)?.[1]).find(Boolean);
+    const eText = other ? `read WRONG resource ${other} (${short(e)})` : e.state !== 'resolved' ? short(e) : !raw ? 'no read reached the server' : JSON.parse(raw) !== EXP ? `URI CHANGED to ${raw}` : new RegExp(`id=${ID.replace(/[?]/g, '\\?')}`).test(flat(e.value)) ? 'ok' : `URI kept, result: ${flat(e.value).slice(0, 60)}`;
+    // (f)
+    const miss = async (uri: string) => {
+        const r = await settle(read(uri), Math.min(capMs, 15_000));
+        detail[uri] = r.state === 'resolved' ? { ...r, value: preview(r.value) } : r;
+        if (r.state === 'rejected') return `rejects (${r.error.replace(/\s+/g, ' ').slice(0, 70)})`;
+        if (r.state === 'pending') return 'HANGS';
+        const s = flat(r.value);
+        return /not found|fail|-3200[2]|-32602|error/i.test(s) ? `error as value (${s.replace(/\s+/g, ' ').slice(0, 70)})` : `SILENT (${s.slice(0, 60)})`;
+    };
+    const f1 = await miss('lab://missing');
+    const f2 = await miss('lab://missing_old');
+    const after = await settle(client.call('weather', { city: 'Oslo' }), 15_000);
+    const alive = after.state === 'resolved' && errorShape(after.value) === 'success';
+    const outcome = `png: ${a.text}; nomime: ${b.text}; multi: ${cText}; 5MB: ${d.text}; template: ${listed}${eText}; missing: ${f1}; missing_old: ${f2}${alive ? '' : `; next call: ${describe(after)}`}`;
+    return { ...base, outcome, durationMs: [a, b, c, d].reduce((n, x) => n + x.r.durationMs, 0), detail: { ...detail, rawTemplateUri: raw, server: readServer().filter(l => l.startsWith('resblob')) } };
+}
+
 async function runCompletion(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string): Promise<Result> {
     const complete = client.extra?.complete;
     if (!complete) return { ...base, outcome: 'no completion API', durationMs: 0, detail: null };
@@ -1215,6 +1319,8 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     // logging / logginglegacy (2025 era forced) / loggingnone (2025 era, server without the logging capability):
     // adapters with a log callback forward messages to events (SEAMS_LOGGING=1). completion / completionlegacy.
     if (/^logging/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_LOGGING: '1', ...(scenario !== 'logging' && { SEAMS_LEGACY_ONLY: '1' }), ...(scenario === 'loggingnone' && { SEAMS_NO_LOGGING: '1' }) });
+    // resblob: resources/read edge cases (blobs, two contents, template, misses); not in the nightly SCENARIOS.
+    if (scenario === 'resblob') Object.assign(timeoutEnv, { SEAMS_RESBLOB: '1' });
     if (/^completion/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_COMPLETE: '1', ...(scenario !== 'completion' && { SEAMS_LEGACY_ONLY: '1' }) });
     if (rootsDirs.length) Object.assign(timeoutEnv, { SEAMS_ROOTS: scenario === 'rootsnone' ? 'none' : 'on', ...(scenario !== 'rootsnone' && { SEAMS_ROOTS_DIR: rootsDirs[0], SEAMS_ROOTS_URI: pathToFileURL(rootsDirs[0]).href }), ...(scenario !== 'roots' && { SEAMS_LEGACY_ONLY: '1' }) });
     // srvcancel (2025 era forced) / srvcancel26: both handlers on; slow handlers mark their end in the event log
@@ -1590,6 +1696,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
         if (/^ressub/.test(scenario)) return await runResSub(client, base, eventLog, /none/.test(scenario));
         if (/^logging/.test(scenario)) return await runLogging(client, base, eventLog, scenario !== 'loggingnone', env => make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv, ...env }, targetUrl ? { url: targetUrl } : undefined));
         if (/^completion/.test(scenario)) return await runCompletion(client, base, eventLog);
+        if (scenario === 'resblob') return await runResBlob(client, base, eventLog, capMs);
         if (/^srvcancel/.test(scenario)) return await runSrvCancel(client, base, eventLog, stderrFile);
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));

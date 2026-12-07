@@ -1,11 +1,12 @@
 // seams-lab MCP server (MCP TS SDK v2). stdio by default, Streamable HTTP with --http [--port N].
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import { serve } from '@hono/node-server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
-import { acceptedContent, createMcpHandler, inputRequired, isLegacyRequest, McpServer, ResourceTemplate, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import { acceptedContent, createMcpHandler, inputRequired, isLegacyRequest, McpServer, ResourceNotFoundError, ResourceTemplate, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 
@@ -69,6 +70,40 @@ const LOG_LEVELS = ['debug', 'info', 'notice', 'warning', 'error', 'critical', '
 // completion/complete answers per argument (see the handler below). The prefix filters; item=over returns 150 values.
 const COMPLETIONS: Record<string, string[]> = { language: ['python', 'pypy', 'pyspark', 'rust', 'ruby'], name: ['readme.md', 'report.csv', 'notes.txt'] };
 const FRAMEWORKS: Record<string, string[]> = { python: ['django', 'fastapi', 'flask'], rust: ['axum', 'actix'] };
+// resblob scenario (SEAMS_RESBLOB=1): resources/read edge cases (spec 2025-11-25 server/resources, 2026-07-28 not-found
+// code). Raw handlers, so each result goes out exactly as built (blob without mimeType, two contents in one read).
+const RESBLOB = process.env.SEAMS_RESBLOB === '1';
+// Deterministic bytes (LCG), so a client that re-encodes or truncates a blob shows up in the hash.
+const noise = (n: number, seed: number) => {
+    const b = Buffer.alloc(n);
+    for (let i = 0, x = seed; i < n; i++) b[i] = (x = (Math.imul(x, 1103515245) + 12345) >>> 0) >>> 24;
+    return b;
+};
+// A real 128x128 RGB PNG (~49 KB: stored deflate over noise), so a client that sniffs or decodes images accepts it.
+const png = () => {
+    const [w, h] = [128, 128];
+    const raw = Buffer.concat(Array.from({ length: h }, (_, y) => Buffer.concat([Buffer.from([0]), noise(w * 3, y + 1)])));
+    const chunk = (type: string, data: Buffer) => {
+        const td = Buffer.concat([Buffer.from(type), data]);
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(data.length);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(crc32(td));
+        return Buffer.concat([len, td, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr.set([8, 2, 0, 0, 0], 8);
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 0 })), chunk('IEND', Buffer.alloc(0))]);
+};
+const BLOBS: Record<string, () => { mimeType?: string; bytes: Buffer }> = {
+    'lab://png': () => ({ mimeType: 'image/png', bytes: png() }),
+    'lab://nomime': () => ({ bytes: noise(4096, 7) }),
+    'lab://large': () => ({ mimeType: 'application/octet-stream', bytes: noise(5 * 1024 * 1024, 11) })
+};
+const MULTI_BIN = () => noise(2048, 13);
+const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex').slice(0, 16);
 let counter = 0;
 let extras = 0;
 let notifier: { resourceUpdated(uri: string): void; resourcesChanged(): void } | undefined;
@@ -79,7 +114,7 @@ let lastListenId: unknown;
 const buildServer = (): McpServer => {
     const server = new McpServer(
         { name: 'seams-lab', version: '0.1.0' },
-        { capabilities: { tools: {}, ...(LOGGING && { logging: {} }), ...(SUBSCRIBE && { resources: { listChanged: true, ...(!NOSUB && { subscribe: true }) } }), ...(COMPLETE && { completions: {}, prompts: {}, resources: {} }) } }
+        { capabilities: { tools: {}, ...(LOGGING && { logging: {} }), ...(SUBSCRIBE && { resources: { listChanged: true, ...(!NOSUB && { subscribe: true }) } }), ...(COMPLETE && { completions: {}, prompts: {}, resources: {} }), ...(RESBLOB && { resources: {} }) } }
     );
     const lowLevel = server.server as unknown as { setNotificationHandler: Function; _oncancel(n: unknown): Promise<void> };
     lowLevel.setNotificationHandler('notifications/cancelled', (n: { params: { requestId?: unknown } }) =>
@@ -430,6 +465,40 @@ const buildServer = (): McpServer => {
         return text('stray progress sent');
     });
 
+    // resblob scenario: blobs (PNG with mimeType, 4 KB without, 5 MB), one read with text + blob, a template
+    // lab://items/{id} that echoes the raw URI it got, and two misses: lab://missing answers the SDK's ResourceNotFoundError
+    // (-32602 with data.uri, the 2026-07-28 MUST); lab://missing_old leaves as -32002 (the send hooks below rewrite it),
+    // the 2025-11-25 code that clients SHOULD still accept. Every read logs what was sent (sha256 prefix, length).
+    if (RESBLOB) {
+        const listed = ['png', 'nomime', 'multi', 'large', 'missing', 'missing_old'];
+        server.server.setRequestHandler('resources/list', async () => ({ resources: listed.map(n => ({ uri: `lab://${n}`, name: n, ...(n === 'png' && { mimeType: 'image/png' }) })) }));
+        server.server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [{ uriTemplate: 'lab://items/{id}', name: 'items', mimeType: 'text/plain' }] }));
+        server.server.setRequestHandler('resources/read', async req => {
+            const uri = req.params.uri;
+            if (BLOBS[uri]) {
+                const { mimeType, bytes } = BLOBS[uri]();
+                event(`resblob read ${uri} sha=${sha(bytes)} bytes=${bytes.length} mime=${mimeType ?? 'none'}`);
+                return { contents: [{ uri, ...(mimeType && { mimeType }), blob: bytes.toString('base64') }] };
+            }
+            if (uri === 'lab://multi') {
+                const bin = MULTI_BIN();
+                event(`resblob read ${uri} sha=${sha(bin)} bytes=${bin.length} mime=application/octet-stream`);
+                return { contents: [{ uri, mimeType: 'text/plain', text: 'multi text part' }, { uri: 'lab://multi/part.bin', mimeType: 'application/octet-stream', blob: bin.toString('base64') }] };
+            }
+            const item = /^lab:\/\/items\/(.*)$/.exec(uri);
+            if (item) {
+                let id = item[1];
+                try {
+                    id = decodeURIComponent(id);
+                } catch {}
+                event(`resblob read template raw=${JSON.stringify(uri)} id=${JSON.stringify(id)}`);
+                return { contents: [{ uri, mimeType: 'text/plain', text: `item raw=${item[1]} id=${id}` }] };
+            }
+            event(`resblob read miss ${uri}`);
+            throw new ResourceNotFoundError(uri, `Resource ${uri} not found`);
+        });
+    }
+
     // subscribe scenario. 2025-11-25 server/resources#subscriptions: the client sends resources/subscribe, the server
     // sends notifications/resources/updated until resources/unsubscribe. 2026-07-28 replaces both with a
     // subscriptions/listen stream; serveStdio and createMcpHandler filter change notifications by that stream's filter.
@@ -617,6 +686,12 @@ const logSent = (m: unknown) => {
     if (msg.id !== undefined && /^(sampling|elicitation)\//.test(msg.method ?? '')) event(`sent request id=${JSON.stringify(msg.id)} method=${msg.method}`);
 };
 
+// resblob: lab://missing_old answers the 2025-11-25 code -32002 (the SDK maps every not-found to -32602).
+const oldNotFound = (m: unknown) => {
+    const err = (m as { error?: { code: number; data?: { uri?: string } } }).error;
+    if (err?.data?.uri === 'lab://missing_old') err.code = -32002;
+};
+
 const args = process.argv.slice(2);
 if (args.includes('--http')) {
     const port = Number(args[args.indexOf('--port') + 1]) || 3333;
@@ -644,6 +719,7 @@ if (args.includes('--http')) {
         // ressub: what actually leaves the session (the stdio twin logs the same at the bottom).
         const send = transport.send.bind(transport);
         transport.send = (m, o) => {
+            oldNotFound(m);
             if ((m as { method?: string }).method === 'notifications/resources/updated') event(`sent updated ${JSON.stringify((m as { params?: unknown }).params ?? {})}`);
             logSent(m);
             if ((m as { method?: string }).method === 'notifications/cancelled') event(`sent cancelled requestId=${JSON.stringify((m as { params?: { requestId?: unknown } }).params?.requestId)}`);
@@ -711,6 +787,7 @@ if (args.includes('--http')) {
     // elicit2: log the server's own notifications/cancelled (for a cancelled elicitation/create).
     const send = wire.send.bind(wire);
     wire.send = (m, o) => {
+        oldNotFound(m);
         const msg = m as { method?: string; params?: { requestId?: unknown } };
         if (msg.method === 'notifications/cancelled') event(`sent cancelled requestId=${JSON.stringify(msg.params?.requestId)}`);
         // ressub: what actually leaves the server, after the listen router's filtering.

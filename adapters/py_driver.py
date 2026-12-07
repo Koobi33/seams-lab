@@ -156,6 +156,24 @@ def dump(v):
     return v.model_dump(mode="json", by_alias=True, exclude_none=True) if hasattr(v, "model_dump") else v
 
 
+def jsonable(v):
+    """resblob: keep bytes intact for the runner (json default=str would print a repr)."""
+    import base64
+    import dataclasses
+
+    if isinstance(v, (bytes, bytearray)):
+        return {"$bytes": base64.b64encode(v).decode()}
+    if hasattr(v, "model_dump"):
+        return jsonable(v.model_dump(mode="python", by_alias=True, exclude_none=True))
+    if dataclasses.is_dataclass(v) and not isinstance(v, type):
+        return {f.name: jsonable(getattr(v, f.name)) for f in dataclasses.fields(v)}
+    if isinstance(v, dict):
+        return {str(k): jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [jsonable(x) for x in v]
+    return v
+
+
 class Subs:
     """subscribe scenario, for frameworks that take a message_handler and expose the session.
 
@@ -434,7 +452,9 @@ async def open_llamaindex():
         return {t.metadata.name: t for t in tools if t.metadata.name not in ("first_page_tool", "second_page_tool")}
 
     async def read(uri):
-        tool = (await resource_tools()).get(uri.removeprefix("lab://"))
+        # resblob: a template's tool carries the template's name (lab://items/{id} -> "items").
+        name = uri.removeprefix("lab://")
+        tool = (await resource_tools()).get("items" if name.startswith("items/") else name)
         if not tool:
             raise KeyError(f"no resource tool for {uri}")
         return {"text": (await tool.acall()).content}
@@ -800,7 +820,8 @@ async def main():
 
     async def run(req_id, name, args, method=None):
         try:
-            out({"id": req_id, "ok": await (extras[method](*([name] if name else [])) if method else call(name, args))})
+            value = await (extras[method](*([name] if name else [])) if method else call(name, args))
+            out({"id": req_id, "ok": jsonable(value) if method == "resources.read" else value})
         except asyncio.CancelledError:
             out({"id": req_id, "error": "cancelled", "kind": "CancelledError"})
         except BaseException as e:  # report everything the framework raises, including ExceptionGroup
