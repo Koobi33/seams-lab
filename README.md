@@ -119,8 +119,8 @@ npx tsx agent/seams-probe.ts errors --http http://127.0.0.1:3333/mcp
 # a closed request stream counts as the cancel); the runner reads the server's event log from the same path
 SEAMS_EVENT_LOG=/tmp/ev.log npx tsx server/server.ts --http --stateful --port 3333
 SEAMS_TARGET_URL=http://127.0.0.1:3333/mcp SEAMS_EVENT_LOG=/tmp/ev.log npm run seams-lab -- run --client mcp-sdk --scenario timeoutcancel
-# Server-to-client scenarios (elicit2, roots, sampling) the same way; the *legacy and *none variants need the
-# server started with SEAMS_LEGACY_ONLY=1 (every request goes to the 2025 session path). Requests travel in-request.
+# Server-to-client scenarios (elicit2, roots, sampling, srvcancel) the same way; the *legacy and *none variants need the
+# server started with SEAMS_LEGACY_ONLY=1 (every request goes to the 2025 session path). Requests travel in-request. srvcancel also needs it; srvcancel26 does not.
 # logging, completion and ressub the same way, with the server env the scenario sets for stdio (SEAMS_NO_LOGGING,
 # SEAMS_COMPLETE, SEAMS_SUBSCRIBE=1|nosub). On 2026-07-28 stray_updated writes into the client's last listen stream.
 

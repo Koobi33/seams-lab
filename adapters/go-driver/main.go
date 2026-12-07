@@ -42,6 +42,16 @@ func sdkVersion() string {
 	return "unknown"
 }
 
+// srvcancel: a slow handler that ran to its end leaves a line in the event log (handlerDone in bin/seams-lab.ts).
+func handlerDone(kind, c string) {
+	if p := os.Getenv("SEAMS_HANDLER_LOG"); c == "slow" && p != "" {
+		if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			fmt.Fprintf(f, "handler done %s slow\n", kind)
+			f.Close()
+		}
+	}
+}
+
 // elicit2 scenario (SEAMS_ELICIT=1): answer like elicitAnswer in bin/seams-lab.ts. Nil otherwise, so the client
 // declares no elicitation capability.
 func elicitHandler() func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
@@ -56,6 +66,7 @@ func elicitHandler() func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResul
 		}
 		delay, _ := strconv.Atoi(m[3])
 		time.Sleep(time.Duration(delay) * time.Millisecond)
+		handlerDone("elicitation", m[1])
 		switch m[1] {
 		case "decline", "cancel":
 			return &mcp.ElicitResult{Action: m[1]}, nil
@@ -91,6 +102,10 @@ func samplingHandler() func(context.Context, *mcp.CreateMessageWithToolsRequest)
 		if m[1] == "throw" {
 			return nil, errors.New("seams sampling boom")
 		}
+		if m[1] == "slow" {
+			time.Sleep(3 * time.Second)
+		}
+		handlerDone("sampling", m[1])
 		for _, k := range []string{"messages", "_meta", "task"} {
 			delete(raw, k)
 		}

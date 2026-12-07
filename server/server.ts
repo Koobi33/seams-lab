@@ -225,6 +225,53 @@ const buildServer = (): McpServer => {
         }
     );
 
+    // srvcancel scenario. Spec 2025-11-25 basic/utilities/cancellation: either side MAY cancel its own request; the
+    // receiver SHOULD stop processing and MUST NOT respond. mode "cancel": a slow sampling/createMessage or
+    // elicitation/create (handler answers after 3 s), aborted after 1 s (the SDK sends notifications/cancelled), then
+    // 4.5 s to catch a late response. "fast": the same request answered at once. "unknown": notifications/cancelled for
+    // an id the server never used, then (2025 era) a fast request. 2026-07-28 has no server-to-client requests
+    // (inputRequired), so only "unknown" applies there. The wire log (sent request / response id=) is the evidence.
+    server.registerTool(
+        'srvcancel_case',
+        { description: 'Send a server-to-client request and cancel it', inputSchema: z.object({ kind: z.string().nullish(), mode: z.string(), tag: z.string() }) },
+        async ({ kind, mode, tag }, ctx) => {
+            const modern = server.server.getNegotiatedProtocolVersion() === '2026-07-28';
+            const env = ctx.mcpReq.envelope as Record<string, Record<string, unknown>> | undefined;
+            const c = (modern ? env?.['io.modelcontextprotocol/clientCapabilities'] : server.server.getClientCapabilities()) as Record<string, unknown> | undefined;
+            const head = `srvcancel era=${modern ? '2026-07-28' : 'legacy'} caps=${JSON.stringify({ sampling: !!c?.sampling, elicitation: !!c?.elicitation })}`;
+            if (mode === 'probe') return text(head);
+            if (mode === 'unknown') {
+                try {
+                    await ctx.mcpReq.notify({ method: 'notifications/cancelled', params: { requestId: 987654, reason: 'seams unknown id' } } as never);
+                    event(`srvcancel ${tag} sent unknown cancel`);
+                } catch (e) {
+                    return text(`${head} unknown not sent: ${(e as Error).message.slice(0, 120)}`);
+                }
+                if (modern) return text(`${head} unknown sent`);
+            }
+            if (modern) return text(`${head} n/a`);
+            const slow = mode === 'cancel';
+            const req =
+                kind === 'sampling'
+                    ? { method: 'sampling/createMessage', params: SAMPLE_PARAMS(slow ? 'slow' : 'basic') }
+                    : { method: 'elicitation/create', params: { mode: 'form', message: `seams-case=${slow ? 'slow' : 'accept'} tag=${tag} delay=${slow ? 3000 : 0}`, requestedSchema: { type: 'object', properties: { name: { type: 'string' }, age: { type: 'integer' } }, required: ['name', 'age'] } } };
+            const ac = new AbortController();
+            if (slow) setTimeout(() => ac.abort(new Error('seams server cancel')), 1000);
+            event(`srvcancel ${tag} start`);
+            let res: string;
+            try {
+                res = `answered ${JSON.stringify(await ctx.mcpReq.send(req as never, { timeout: 10_000, signal: ac.signal })).slice(0, 200)}`;
+            } catch (e) {
+                const err = e as { code?: number; message: string };
+                res = `error code=${err.code ?? 'none'} ${err.message.slice(0, 120)}`;
+            }
+            event(`srvcancel ${tag} ${res}`);
+            if (slow) await new Promise(r => setTimeout(r, 4500));
+            event(`srvcancel ${tag} end`);
+            return text(`${head} ${res}`);
+        }
+    );
+
     // logging scenario. 2025-11-25 server/utilities/logging: logging/setLevel sets the minimum level for the session;
     // 2026-07-28 drops setLevel: a request opts in with io.modelcontextprotocol/logLevel in _meta, and without it the
     // server MUST NOT send notifications/message for that request. ctx.mcpReq.log applies both rules; the tool reports
@@ -564,6 +611,12 @@ const logRecv = (tag: number, m: unknown) => {
     else if (!msg.method && msg.id !== undefined) event(`recv pid=${tag} response id=${JSON.stringify(msg.id)} ${JSON.stringify((m as { result?: unknown; error?: unknown }).result ?? (m as { error?: unknown }).error ?? null).slice(0, 160)}`);
 };
 
+// srvcancel: ids of server-to-client requests leaving the server.
+const logSent = (m: unknown) => {
+    const msg = m as { id?: unknown; method?: string };
+    if (msg.id !== undefined && /^(sampling|elicitation)\//.test(msg.method ?? '')) event(`sent request id=${JSON.stringify(msg.id)} method=${msg.method}`);
+};
+
 const args = process.argv.slice(2);
 if (args.includes('--http')) {
     const port = Number(args[args.indexOf('--port') + 1]) || 3333;
@@ -592,6 +645,8 @@ if (args.includes('--http')) {
         const send = transport.send.bind(transport);
         transport.send = (m, o) => {
             if ((m as { method?: string }).method === 'notifications/resources/updated') event(`sent updated ${JSON.stringify((m as { params?: unknown }).params ?? {})}`);
+            logSent(m);
+            if ((m as { method?: string }).method === 'notifications/cancelled') event(`sent cancelled requestId=${JSON.stringify((m as { params?: { requestId?: unknown } }).params?.requestId)}`);
             return send(m, o);
         };
         return transport.handleRequest(req, { parsedBody: body });
@@ -660,6 +715,7 @@ if (args.includes('--http')) {
         if (msg.method === 'notifications/cancelled') event(`sent cancelled requestId=${JSON.stringify(msg.params?.requestId)}`);
         // ressub: what actually leaves the server, after the listen router's filtering.
         if (msg.method === 'notifications/resources/updated') event(`sent updated ${JSON.stringify(msg.params ?? {})}`);
+        logSent(m);
         return send(m, o);
     };
     rawSend = m => send(m as never);

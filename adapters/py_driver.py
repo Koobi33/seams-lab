@@ -40,6 +40,13 @@ def mcp_roots():
     return [Root(uri=u, name=u.rstrip("/").split("/")[-1]) for u in root_uris]
 
 
+def handler_done(kind, case):
+    """srvcancel: a slow handler that ran to its end leaves a line in the event log (handlerDone in bin/seams-lab.ts)."""
+    if case == "slow" and os.environ.get("SEAMS_HANDLER_LOG"):
+        with open(os.environ["SEAMS_HANDLER_LOG"], "a") as f:
+            f.write(f"handler done {kind} slow\n")
+
+
 async def elicit_answer(message, mode=None):
     """elicit2 scenario: the same answer table as elicitAnswer in bin/seams-lab.ts."""
     import re
@@ -47,6 +54,7 @@ async def elicit_answer(message, mode=None):
     m = re.search(r"seams-case=(\w+) tag=(\w+) delay=(\d+)", message or "")
     case, tag, delay = (m.group(1), m.group(2), int(m.group(3))) if m else ("", "", 0)
     await asyncio.sleep(delay / 1000)
+    handler_done("elicitation", case)
     if case in ("decline", "cancel"):
         return case, None
     if case == "throw":
@@ -109,6 +117,9 @@ async def sample_callback(context, params):
     case = sample_case(json.dumps(raw.get("messages")))
     if case == "throw":
         raise RuntimeError("seams sampling boom")
+    if case == "slow":
+        await asyncio.sleep(3)
+    handler_done("sampling", case)
     rest = {k: v for k, v in raw.items() if k not in ("messages", "_meta", "meta", "task")}
     content = {"type": "image", "data": "ZmFrZXBuZw==", "mimeType": "image/png"} if case == "image" else {"type": "text", "text": sample_echo(rest)}
     return mcp_type("CreateMessageResult").model_validate({"role": "assistant", "content": content, "model": "seams-fake-model", "stopReason": "endTurn"})
@@ -207,10 +218,14 @@ async def open_pydantic_ai():
         from pydantic_ai.messages import ModelResponse, SystemPromptPart, TextPart, UserPromptPart
         from pydantic_ai.models.function import FunctionModel
 
-        def fake_model(messages, info):
+        async def fake_model(messages, info):
             parts = [p for m in messages for p in getattr(m, "parts", [])]
-            if sample_case(" ".join(str(getattr(p, "content", "")) for p in parts if isinstance(p, UserPromptPart))) == "throw":
+            case = sample_case(" ".join(str(getattr(p, "content", "")) for p in parts if isinstance(p, UserPromptPart)))
+            if case == "throw":
                 raise RuntimeError("seams sampling boom")
+            if case == "slow":
+                await asyncio.sleep(3)
+            handler_done("sampling", case)
             ms = info.model_settings or {}
             seen = {"maxTokens": ms.get("max_tokens"), "temperature": ms.get("temperature"), "stopSequences": ms.get("stop_sequences"), "systemPrompt": "".join(p.content for p in parts if isinstance(p, SystemPromptPart)) or None}
             return ModelResponse(parts=[TextPart(sample_echo({k: v for k, v in seen.items() if v is not None}))])
@@ -491,8 +506,12 @@ async def open_semantic_kernel():
                 return OpenAIChatPromptExecutionSettings
 
             async def _inner_get_chat_message_contents(self, chat_history, settings):
-                if sample_case(" ".join(str(m.content) for m in chat_history.messages)) == "throw":
+                case = sample_case(" ".join(str(m.content) for m in chat_history.messages))
+                if case == "throw":
                     raise RuntimeError("seams sampling boom")
+                if case == "slow":
+                    await asyncio.sleep(3)
+                handler_done("sampling", case)
                 system = next((str(m.content) for m in chat_history.messages if m.role == AuthorRole.SYSTEM), None)
                 seen = {"maxTokens": getattr(settings, "max_completion_tokens", None) or getattr(settings, "max_tokens", None), "temperature": getattr(settings, "temperature", None), "stopSequences": getattr(settings, "stop", None), "systemPrompt": system}
                 return [ChatMessageContent(role=AuthorRole.ASSISTANT, content=sample_echo({k: v for k, v in seen.items() if v is not None}))]

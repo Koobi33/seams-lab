@@ -31,6 +31,16 @@ async fn out(stdout: &Arc<Mutex<tokio::io::Stdout>>, v: Value) {
 // off keeps the trait's default create_message (-32601).
 struct Lab(Arc<Mutex<tokio::io::Stdout>>, bool, Option<Arc<Mutex<Vec<Value>>>>, bool);
 
+// srvcancel: a slow handler that ran to its end leaves a line in the event log (handlerDone in bin/seams-lab.ts).
+fn handler_done(kind: &str, case: &str) {
+    if let (true, Ok(p)) = (case == "slow", std::env::var("SEAMS_HANDLER_LOG")) {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(p) {
+            let _ = writeln!(f, "handler done {kind} slow");
+        }
+    }
+}
+
 // base64url without padding, for the sampling echo (sampleEcho in bin/seams-lab.ts).
 fn b64url(bytes: &[u8]) -> String {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -76,6 +86,10 @@ impl ClientHandler for Lab {
         if case == "throw" {
             return Err(ErrorData::internal_error("seams sampling boom", None));
         }
+        if case == "slow" {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+        handler_done("sampling", &case);
         if let Some(m) = raw.as_object_mut() {
             for k in ["messages", "_meta", "task"] {
                 m.remove(k);
@@ -93,6 +107,7 @@ impl ClientHandler for Lab {
         let field = |key: &str| message.split(' ').find_map(|w| w.strip_prefix(key)).unwrap_or("").to_string();
         let (case, tag) = (field("seams-case="), field("tag="));
         tokio::time::sleep(std::time::Duration::from_millis(field("delay=").parse().unwrap_or(0))).await;
+        handler_done("elicitation", &case);
         Ok(match case.as_str() {
             "decline" => ElicitResult::new(ElicitationAction::Decline),
             "cancel" => ElicitResult::new(ElicitationAction::Cancel),

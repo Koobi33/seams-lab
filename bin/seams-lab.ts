@@ -2,7 +2,7 @@
 // Run one failure scenario against one MCP client and print the result as JSON.
 // Usage: seams-lab run --client <name> --scenario <name> [--cap-ms N]
 //        seams-lab matrix [--clients a,b] [--scenarios x,y] [--out results.jsonl] [--prev previous.jsonl]
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, existsSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -63,7 +63,9 @@ const versionOf = (pkg: string) => {
 async function driverClient(command: string, args: string[], env: Record<string, string>): Promise<Client> {
     const { spawn } = await import('node:child_process');
     const { createInterface } = await import('node:readline');
-    const proc = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
+    // srvcancel: SEAMS_DRIVER_STDERR keeps the driver's stderr (errors logged after a server cancel).
+    const stderr = env.SEAMS_DRIVER_STDERR ? openSync(env.SEAMS_DRIVER_STDERR, 'a') : 'ignore';
+    const proc = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', stderr] });
     const lines = createInterface({ input: proc.stdout! });
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
     let ready: (v: { version: string; extras: Extra[] }) => void;
@@ -159,7 +161,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     },
     rmcp: (env, target) => driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
     // Official Go SDK client. Build once: cd adapters/go-driver && go build -o go-driver .
-    'go-sdk': (env, target) => driverClient(path.join(ROOT, 'adapters/go-driver/go-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
+    // SEAMS_GO_DRIVER: a driver built against another go-sdk checkout (go mod edit -replace).
+    'go-sdk': (env, target) => driverClient(process.env.SEAMS_GO_DRIVER ?? path.join(ROOT, 'adapters/go-driver/go-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
     crewai: pyDriver('crewai'),
@@ -577,9 +580,12 @@ async function runOldServer(clientName: string, make: (env: Record<string, strin
 
 // elicit2 scenario: what every adapter's elicitation handler answers. The server's elicit_case tool puts
 // "seams-case=<case> tag=<tag> delay=<ms>" in the message; drivers in other languages implement the same table.
+// srvcancel: a slow handler that ran to its end leaves a line in the event log (absent when the client stopped it).
+const handlerDone = (kind: string, c: string) => c === 'slow' && process.env.SEAMS_HANDLER_LOG && appendFileSync(process.env.SEAMS_HANDLER_LOG, `handler done ${kind} slow\n`);
 export async function elicitAnswer(params: { message?: string; mode?: string }): Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }> {
     const [, c = '', tag = '', delay = '0'] = /seams-case=(\w+) tag=(\w+) delay=(\d+)/.exec(params.message ?? '') ?? [];
     await new Promise(r => setTimeout(r, Number(delay)));
+    handlerDone('elicitation', c);
     if (c === 'decline' || c === 'cancel') return { action: c };
     if (c === 'throw') throw new Error('seams handler boom');
     if (c === 'url') return { action: 'accept' };
@@ -745,6 +751,8 @@ export const sampleEcho = (params: Record<string, unknown>) => {
 export async function sampleAnswer(params: Record<string, any>): Promise<Record<string, unknown>> {
     const c = /seams-case=(\w+)/.exec(JSON.stringify(params.messages ?? ''))?.[1] ?? '';
     if (c === 'throw') throw new Error('seams sampling boom');
+    if (c === 'slow') await new Promise(r => setTimeout(r, 3000));
+    handlerDone('sampling', c);
     const content = c === 'image' ? { type: 'image', data: SAMPLE_PNG, mimeType: 'image/png' } : { type: 'text', text: sampleEcho(params) };
     return { role: 'assistant', content, model: 'seams-fake-model', stopReason: 'endTurn' };
 }
@@ -836,6 +844,65 @@ async function runSampling(client: Client, base: Omit<Result, 'outcome' | 'durat
     cases.tools = `${toolsDeclared ? 'declared' : 'not declared'}; ${tools.result ? (tools.echo ? (tools.echo.tools ? `tools reach handler${canon(tools.echo.tools) === canon(tools.sent?.tools) ? '' : ` changed ${canon(tools.echo.tools).slice(0, 90)}`}${canon(tools.echo.toolChoice) === canon(tools.sent?.toolChoice) ? '' : `, toolChoice ${canon(tools.echo.toolChoice)}`}` : 'tools dropped before handler') : `result ${shape(tools, 'text')}`) : tools.label}`;
     const outcome = parts.concat(Object.entries(cases).map(([k, v]) => `${k}: ${v}`)).join('; ');
     return { ...base, outcome, durationMs: Date.now() - t0, detail: { first, params, thrown, image, tools, server: readServer().filter(l => /sample_case|response id/.test(l)) } };
+}
+
+// srvcancel scenario. Spec 2025-11-25 basic/utilities/cancellation: either side MAY cancel a request it sent; the
+// receiver SHOULD stop processing and MUST NOT send a response for it; the sender SHOULD ignore a late one. Per kind
+// the client handles (sampling, elicitation): (a) the server cancels a slow request 1 s in: response on the wire after
+// the cancel? handler ran to its end?; (b) unhandled errors in the runner or error lines in the driver's stderr;
+// (c) a new request of the same kind answers; (d) notifications/cancelled for an id never used, then a request answers.
+// 2026-07-28 has no server-to-client requests (inputRequired), so srvcancel26 (era not forced) only runs (d) there.
+async function runSrvCancel(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, stderrFile: string): Promise<Result> {
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    const call = async (args: Record<string, unknown>) => {
+        const r = await settle(client.call('srvcancel_case', args), 25_000);
+        return { r, t: (r.state === 'resolved' ? JSON.stringify(r.value) : r.state === 'rejected' ? r.error : '').replace(/\\+"/g, '"') };
+    };
+    const answer = (x: Awaited<ReturnType<typeof call>>) => (x.r.state === 'pending' ? 'hangs' : /answered \{/.test(x.t) ? 'ok' : /error code=(\S+ [^"]{0,70})/.exec(x.t)?.[1] ?? `caller: ${describe(x.r)} ${x.t.slice(0, 100)}`);
+    const noise: string[] = [];
+    const onNoise = (e: unknown) => void noise.push(String((e as Error)?.message ?? e).slice(0, 120));
+    process.on('unhandledRejection', onNoise);
+    process.on('uncaughtException', onNoise);
+    const t0 = Date.now();
+    try {
+        const probe = await call({ mode: 'probe', tag: 'p' });
+        const era = /srvcancel era=(\S+)/.exec(probe.t)?.[1] ?? 'unknown';
+        const caps = /caps=(\{[^}]*\})/.exec(probe.t)?.[1] ?? '{}';
+        const parts = [`era ${era}`];
+        const cases: Record<string, string> = {};
+        if (era === 'unknown') return { ...base, outcome: `probe: ${describe(probe.r)} ${probe.t.slice(0, 120)}`, durationMs: Date.now() - t0, detail: { probe } };
+        if (base.scenario === 'srvcancel26' && era !== '2026-07-28') return { ...base, outcome: `era ${era} (see srvcancel)`, durationMs: Date.now() - t0, detail: { probe } };
+        if (era === '2026-07-28') {
+            const u = await call({ mode: 'unknown', tag: 'u' });
+            const after = await settle(client.call('weather', { city: 'Oslo' }), 15_000);
+            cases.unknown = `${/unknown sent/.test(u.t) ? 'sent' : u.t.slice(0, 100)}, after: ${after.state === 'resolved' && errorShape(after.value) === 'success' ? 'healthy' : describe(after)}`;
+        } else {
+            const kinds = (['sampling', 'elicitation'] as const).filter(k => JSON.parse(caps)[k]);
+            if (!kinds.length) parts.push('no sampling or elicitation handler');
+            for (const kind of kinds) {
+                const k = kind[0];
+                const mark = readServer().length;
+                const c = await call({ kind, mode: 'cancel', tag: `${k}c` });
+                const lines = readServer().slice(mark);
+                const id = /^sent request id=(\S+) method=/.exec(lines.find(l => l.startsWith('sent request id=')) ?? '')?.[1];
+                const cancelAt = lines.findIndex(l => l === `sent cancelled requestId=${id}`);
+                const late = cancelAt < 0 ? undefined : lines.slice(cancelAt).find(l => / response id=/.test(l) && l.includes(`response id=${id} `));
+                const done = lines.some(l => l === `handler done ${kind} slow`);
+                const a = !id ? `no request sent (${c.t.slice(0, 80)})` : cancelAt < 0 ? 'server sent no cancel' : `${late ? `RESPONSE after cancel: ${late.replace(/^.*response id=\S+ /, '').slice(0, 80)}` : 'no response'}, handler ${done ? 'ran to end' : 'stopped'}`;
+                const fast = await call({ kind, mode: 'fast', tag: `${k}f` });
+                const unknown = await call({ kind, mode: 'unknown', tag: `${k}u` });
+                cases[kind] = `(a) ${c.r.state === 'pending' ? 'call hangs; ' : ''}${a}; (c) after: ${answer(fast)}; (d) unknown id: ${answer(unknown)}`;
+            }
+        }
+        // (b) errors logged by the client: unhandled in this process, or error lines in a driver's stderr.
+        const errs = existsSync(stderrFile) ? readFileSync(stderrFile, 'utf8').split('\n').filter(l => !l.startsWith('[server]') && /error|exception|traceback|panic|unknown|warn/i.test(l)) : [];
+        cases.errors = [noise.length && `unhandled: ${noise.join(' | ')}`, errs.length && `stderr: ${errs.slice(0, 3).map(l => l.slice(0, 140)).join(' | ')}`].filter(Boolean).join('; ') || 'none';
+        const outcome = parts.concat(Object.entries(cases).map(([key, v]) => `${key}: ${v}`)).join('; ');
+        return { ...base, outcome, durationMs: Date.now() - t0, detail: { cases, server: readServer().filter(l => /srvcancel|sent request|sent cancelled|response id|handler done|cancelled/.test(l)) } };
+    } finally {
+        process.off('unhandledRejection', onNoise);
+        process.off('uncaughtException', onNoise);
+    }
 }
 
 // logging scenario. Spec 2025-11-25 server/utilities/logging: a server that sends notifications/message MUST declare
@@ -1150,6 +1217,13 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (/^logging/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_LOGGING: '1', ...(scenario !== 'logging' && { SEAMS_LEGACY_ONLY: '1' }), ...(scenario === 'loggingnone' && { SEAMS_NO_LOGGING: '1' }) });
     if (/^completion/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_COMPLETE: '1', ...(scenario !== 'completion' && { SEAMS_LEGACY_ONLY: '1' }) });
     if (rootsDirs.length) Object.assign(timeoutEnv, { SEAMS_ROOTS: scenario === 'rootsnone' ? 'none' : 'on', ...(scenario !== 'rootsnone' && { SEAMS_ROOTS_DIR: rootsDirs[0], SEAMS_ROOTS_URI: pathToFileURL(rootsDirs[0]).href }), ...(scenario !== 'roots' && { SEAMS_LEGACY_ONLY: '1' }) });
+    // srvcancel (2025 era forced) / srvcancel26: both handlers on; slow handlers mark their end in the event log
+    // (process.env for in-process adapters, the env for drivers); drivers keep stderr in a file.
+    const stderrFile = path.join(path.dirname(eventLog), `driver-stderr-${process.pid}-${Date.now()}.log`);
+    if (/^srvcancel/.test(scenario)) {
+        Object.assign(timeoutEnv, { SEAMS_ELICIT: '1', SEAMS_SAMPLING: '1', SEAMS_HANDLER_LOG: eventLog, SEAMS_DRIVER_STDERR: stderrFile, ...(scenario === 'srvcancel' && { SEAMS_LEGACY_ONLY: '1' }) });
+        process.env.SEAMS_HANDLER_LOG = eventLog;
+    }
     const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
     try {
@@ -1516,6 +1590,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
         if (/^ressub/.test(scenario)) return await runResSub(client, base, eventLog, /none/.test(scenario));
         if (/^logging/.test(scenario)) return await runLogging(client, base, eventLog, scenario !== 'loggingnone', env => make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv, ...env }, targetUrl ? { url: targetUrl } : undefined));
         if (/^completion/.test(scenario)) return await runCompletion(client, base, eventLog);
+        if (/^srvcancel/.test(scenario)) return await runSrvCancel(client, base, eventLog, stderrFile);
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));
             const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');
@@ -1526,6 +1601,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
         throw new Error(`unknown scenario: ${scenario} (${SCENARIOS.join(', ')})`);
     } finally {
         await settle(client.close(), 15_000);
+        delete process.env.SEAMS_HANDLER_LOG;
     }
 }
 
