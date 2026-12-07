@@ -8,7 +8,7 @@ The bugs it finds live at the seams between projects, where each side's own test
 
 ## Findings
 
-Reported upstream. Status as of 2026-12-06.
+Reported upstream. Status as of 2026-12-07.
 
 | Project | What breaks | Report | Fix |
 |---|---|---|---|
@@ -39,7 +39,7 @@ Reported upstream. Status as of 2026-12-06.
 | n8n agents | A long MCP call that reports progress still times out at 60 s (no `progressToken`) | [n8n#46404](https://github.com/n8n-io/n8n/issues/46404) | community PR open |
 | n8n agents | After an MCP server restarts, the agent's tools stay broken until n8n restarts | [n8n#46479](https://github.com/n8n-io/n8n/issues/46479) | [PR #46487](https://github.com/n8n-io/n8n/pull/46487), open |
 | CAMEL `MCPClient` | A tool result with `isError` reaches the agent as a successful result | [camel#4590](https://github.com/camel-ai/camel/issues/4590) | fix ready |
-| Strands Agents `MCPClient` | `auto_reconnect` doesn't recognize `-32001 Session not found` from TypeScript SDK servers | [harness-sdk#6730](https://github.com/strands-agents/harness-sdk/issues/6730) | [PR #6770](https://github.com/strands-agents/harness-sdk/pull/6770), open |
+| Strands Agents `MCPClient` | `auto_reconnect` doesn't recognize `-32001 Session not found` from TypeScript SDK servers | [harness-sdk#6730](https://github.com/strands-agents/harness-sdk/issues/6730) | fixed in [PR #6770](https://github.com/strands-agents/harness-sdk/pull/6770), merged |
 | Codex CLI | An MCP tool result over 8 MiB on stdio closes the transport, and the server stays dead for the rest of the session (regression in 0.173.0) | [codex#65857](https://github.com/openai/codex/issues/65857) | reported (Codex takes no external PRs) |
 | Zed | A context server request that times out is never cancelled on the server; the tool keeps running | [zed#67897](https://github.com/zed-industries/zed/issues/67897) | fixed in [PR #67919](https://github.com/zed-industries/zed/pull/67919), merged |
 | Semantic Kernel MCP plugin | A `resource_link` in a tool result fails the whole call | [semantic-kernel#14995](https://github.com/microsoft/semantic-kernel/issues/14995) | [PR #14996](https://github.com/microsoft/semantic-kernel/pull/14996), open |
@@ -55,6 +55,13 @@ Reported upstream. Status as of 2026-12-06.
 | Gemini CLI | MCP prompts after the first page of `prompts/list` never become slash commands | [gemini-cli#30657](https://github.com/google-gemini/gemini-cli/issues/30657) | fix ready |
 | goose | MCP resources and prompts after the first page are never listed (agent `list_resources`, `/prompts`, `ui://` lookup) | [goose#14075](https://github.com/aaif-goose/goose/issues/14075) | fix ready |
 | Pydantic AI `MCPToolset` | On 2026-07-28 servers the cached tool, resource and prompt lists never refresh: the toolset never opens `subscriptions/listen` | [pydantic-ai#16369](https://github.com/pydantic/pydantic-ai/issues/16369) | fix ready |
+| goose | A stdio extension that exits mid-session fails every later call until goose restarts | [goose#14012](https://github.com/aaif-goose/goose/issues/14012) | [PR #14093](https://github.com/aaif-goose/goose/pull/14093), open |
+| Pydantic AI `MCPToolset` | `log_level=...` sends `logging/setLevel` to servers without the `logging` capability, and the connection fails | [pydantic-ai#16499](https://github.com/pydantic/pydantic-ai/issues/16499) | |
+| goose | `read_resource` returns "(empty result)" for binary (blob) MCP resources | [goose#14097](https://github.com/aaif-goose/goose/issues/14097) | fix ready |
+| Vercel AI SDK `@ai-sdk/mcp` | `getPrompt` fails when a prompt message contains audio | [vercel/ai#25934](https://github.com/vercel/ai/issues/25934) | |
+| Genkit `@genkit-ai/mcp` | MCP prompts drop audio, `resource_link` and embedded resource content | [genkit#7519](https://github.com/genkit-ai/genkit/issues/7519) | |
+| MCP TypeScript SDK | The stdio client doesn't notice a server closing stdout; pending requests wait for the timeout (inherited by every client built on it) | [typescript-sdk#3285](https://github.com/modelcontextprotocol/typescript-sdk/issues/3285) | fix ready |
+| Vercel AI SDK `@ai-sdk/mcp` | stdio call hangs forever after the server closes stdout; `close()` never ends stdin or sends SIGKILL | [vercel/ai#25946](https://github.com/vercel/ai/issues/25946) | |
 
 ## Client × scenario
 
