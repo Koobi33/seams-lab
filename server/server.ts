@@ -72,8 +72,8 @@ const FRAMEWORKS: Record<string, string[]> = { python: ['django', 'fastapi', 'fl
 let counter = 0;
 let extras = 0;
 let notifier: { resourceUpdated(uri: string): void; resourcesChanged(): void } | undefined;
-// ressub (stdio): the wire's own send, past the 2026-07-28 listen router, and the id of the client's last
-// subscriptions/listen, so stray_updated can put notifications on the wire that the router would drop.
+// ressub: the wire's own send, past the 2026-07-28 listen router (on HTTP: the last listen stream), and the id of the
+// client's last subscriptions/listen, so stray_updated can put notifications on the wire that the router would drop.
 let rawSend: ((m: unknown) => Promise<void>) | undefined;
 let lastListenId: unknown;
 const buildServer = (): McpServer => {
@@ -236,7 +236,9 @@ const buildServer = (): McpServer => {
         async ({ case: c, tag }, ctx) => {
             const modern = server.server.getNegotiatedProtocolVersion() === '2026-07-28';
             const env = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
-            const threshold = (modern ? env?.['io.modelcontextprotocol/logLevel'] : (server.server as unknown as { _loggingLevels: Map<unknown, string> })._loggingLevels.get(undefined)) as string | undefined;
+            // setLevel is stored per transport session (HTTP); stdio has none.
+            const set = (server.server as unknown as { _loggingLevels: Map<unknown, string> })._loggingLevels;
+            const threshold = (modern ? env?.['io.modelcontextprotocol/logLevel'] : (set.get(ctx.sessionId) ?? set.get(undefined))) as string | undefined;
             const passes = (level: string) => LOGGING && !(modern && threshold === undefined) && (threshold === undefined || LOG_LEVELS.indexOf(level as never) >= LOG_LEVELS.indexOf(threshold as never));
             const levels = c === 'huge' ? ['error' as const] : LOG_LEVELS;
             const sent: string[] = [];
@@ -586,6 +588,12 @@ if (args.includes('--http')) {
             onsessionclosed: id => void sessions.delete(id)
         });
         await buildServer().connect(transport);
+        // ressub: what actually leaves the session (the stdio twin logs the same at the bottom).
+        const send = transport.send.bind(transport);
+        transport.send = (m, o) => {
+            if ((m as { method?: string }).method === 'notifications/resources/updated') event(`sent updated ${JSON.stringify((m as { params?: unknown }).params ?? {})}`);
+            return send(m, o);
+        };
         return transport.handleRequest(req, { parsedBody: body });
     };
     // Local only: bound to 127.0.0.1, no host/origin middleware.
@@ -612,14 +620,30 @@ if (args.includes('--http')) {
         }
         // 2026-07-28: closing the request's stream is the cancellation signal (no notifications/cancelled), so a
         // tools/call whose request aborts before its response is complete is logged as a cancel for that id.
+        // A subscriptions/listen ends the same way; its stream also carries stray_updated's frames (rawSend) and is
+        // logged like the stdio wire ("sent updated").
         const msg = body as { id?: unknown; method?: string } | undefined;
         logRecv(process.pid, msg);
-        if (msg?.method !== 'tools/call') return handler.fetch(req);
+        const listen = msg?.method === 'subscriptions/listen';
+        if (msg?.method !== 'tools/call' && !listen) return handler.fetch(req);
         let done = false;
         req.signal.addEventListener('abort', () => done || event(`recv pid=${process.pid} cancelled requestId=${JSON.stringify(msg.id)} reason="request stream closed"`));
         const res = await handler.fetch(req);
         if (!res.body) return ((done = true), res);
-        return new Response(res.body.pipeThrough(new TransformStream({ flush: () => void (done = true) })), res);
+        let inject: typeof rawSend;
+        // A listen the client closed must not stay stray_updated's target.
+        req.signal.addEventListener('abort', () => void (rawSend === inject && (rawSend = undefined)));
+        const enc = new TextEncoder();
+        const dec = new TextDecoder();
+        const pipe = new TransformStream<Uint8Array, Uint8Array>({
+            start: c => void (listen && (rawSend = inject = async m => c.enqueue(enc.encode(`event: message\ndata: ${JSON.stringify(m)}\n\n`)))),
+            transform: (chunk, c) => {
+                if (listen) for (const m of dec.decode(chunk).matchAll(/"method":"notifications\/resources\/updated","params":(\{"uri":"[^"]*")/g)) event(`sent updated ${m[1]}}`);
+                c.enqueue(chunk);
+            },
+            flush: () => void ((done = true), rawSend === inject && (rawSend = undefined))
+        });
+        return new Response(res.body.pipeThrough(pipe), res);
     };
     serve({ fetch: req => (new URL(req.url).pathname === '/mcp' ? route(req) : new Response('not found', { status: 404 })), port, hostname: '127.0.0.1' }, () =>
         console.error(`[server] listening on http://127.0.0.1:${port}/mcp${stateful ? ' (stateful 2025 sessions)' : ''}`)

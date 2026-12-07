@@ -1,5 +1,5 @@
 //! JSON lines on stdin/stdout: {"op":"call","id":1,"name":"...","args":{...}} | {"op":"cancel","id":1} | {"op":"close"}.
-//! Usage: rmcp-driver '<server command as JSON list>'
+//! Usage: rmcp-driver '<server command as JSON list>' | '{"url": "..."}' (Streamable HTTP)
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use rmcp::{
         ServerNotification, ServerResult, SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
     },
     service::{ClientLifecycleMode, ClientServiceExt, NotificationContext, PeerRequestOptions, RequestContext},
-    transport::TokioChildProcess,
+    transport::{StreamableHttpClientTransport, TokioChildProcess},
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -120,19 +120,27 @@ impl ClientHandler for Lab {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cmd_line: Vec<String> = serde_json::from_str(&std::env::args().nth(1).expect("server command"))?;
-    let mut cmd = Command::new(&cmd_line[0]);
-    cmd.args(&cmd_line[1..]).stderr(std::process::Stdio::null());
+    let target: Value = serde_json::from_str(&std::env::args().nth(1).expect("server command"))?;
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
     let roots = std::env::var("SEAMS_ROOTS_URI").ok().map(|uri| Arc::new(Mutex::new(vec![json!({"uri": uri, "name": "proj a"})])));
     let lab = Lab(stdout.clone(), std::env::var("SEAMS_ELICIT").is_ok(), roots.clone(), std::env::var("SEAMS_SAMPLING").is_ok());
     // elicit2: rmcp's Auto lifecycle (server/discover, legacy fallback), so 2026-07-28 MRTR is exercised where offered.
     // logging / completion: Auto lifecycle too, so both eras are covered.
     let auto = std::env::var("SEAMS_LOGGING").is_ok() || std::env::var("SEAMS_COMPLETE").is_ok();
-    let client = Arc::new(if lab.1 || lab.2.is_some() || lab.3 || auto {
-        lab.serve_with_lifecycle(TokioChildProcess::new(cmd)?, ClientLifecycleMode::Auto { preferred_versions: vec![ProtocolVersion::V_2026_07_28], legacy_version: None }).await?
-    } else {
-        lab.serve(TokioChildProcess::new(cmd)?).await?
+    let auto = lab.1 || lab.2.is_some() || lab.3 || auto;
+    macro_rules! connect {
+        ($t:expr) => {
+            if auto { lab.serve_with_lifecycle($t, ClientLifecycleMode::Auto { preferred_versions: vec![ProtocolVersion::V_2026_07_28], legacy_version: None }).await? } else { lab.serve($t).await? }
+        };
+    }
+    let client = Arc::new(match target["url"].as_str() {
+        Some(url) => connect!(StreamableHttpClientTransport::from_uri(url.to_string())),
+        None => {
+            let cmd_line: Vec<String> = serde_json::from_value(target)?;
+            let mut cmd = Command::new(&cmd_line[0]);
+            cmd.args(&cmd_line[1..]).stderr(std::process::Stdio::null());
+            connect!(TokioChildProcess::new(cmd)?)
+        }
     });
     // On 2026-07-28 a subscription is a Peer::listen stream (its notifications skip ClientHandler); dropping the
     // sender cancels it. On 2025-era connections it is resources/subscribe + resources/unsubscribe.

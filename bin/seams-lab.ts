@@ -157,11 +157,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const version = execFileSync(path.join(ROOT, '.venv-litellm/bin/python'), ['-c', 'import importlib.metadata as m; print(m.version("litellm"))']).toString().trim();
         return litellmClient(ROOT, [SERVER.command, ...SERVER.args], env, version, elicitAnswer as never);
     },
-    rmcp: async (env, target) => {
-        // The driver is built with the stdio transport only.
-        if (target?.url) return { version: 'n/a', call: async () => null, close: async () => {}, unsupported: ['session'] };
-        return driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify([SERVER.command, ...SERVER.args])], env);
-    },
+    rmcp: (env, target) => driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
     // Official Go SDK client. Build once: cd adapters/go-driver && go build -o go-driver .
     'go-sdk': (env, target) => driverClient(path.join(ROOT, 'adapters/go-driver/go-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
     'pydantic-ai': pyDriver('pydantic-ai'),
