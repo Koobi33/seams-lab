@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@genkit-ai/mcp": "1.44.0",
+    "@modelcontextprotocol/sdk": "^1",
+    "genkit": "1.44.0"
+  }
+}
