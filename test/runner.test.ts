@@ -91,6 +91,12 @@ test('session: Mastra starts a new session', async () => {
     assert.equal(r.outcome, 'new session');
 });
 
+test('httptransport: the raw MCP TS SDK client resumes dropped streams and sends the header MUSTs', async () => {
+    const r = await runScenario('mcp-sdk', 'httptransport', 20_000);
+    assert.equal(r.transport, 'http');
+    assert.match(r.outcome, /b: works after \d+ GET->405; c: ok .*d: end: resumed via GET Last-Event-ID after \d+ ms; cut: resumed .*e: ok; f: ok on \d+ \(2025-11-25\); other MUSTs: ok$/);
+});
+
 test('sameOutcome ignores timing jitter but not real changes', () => {
     assert.ok(sameOutcome('40 MB in 6534 ms', '40 MB in 6331 ms'));
     assert.ok(!sameOutcome('40 MB in 6534 ms', '40 MB in 12000 ms'));

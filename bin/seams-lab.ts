@@ -569,6 +569,119 @@ async function runSession(clientName: string, make: (env: Record<string, string>
     }
 }
 
+// Scenario "httptransport" (not nightly): Streamable HTTP rules (basic/transports, 2025-11-25) against the hand-written
+// server/transport_server.ts, 2025 era. One client per server mode (no mode named sse: FastMCP picks the legacy SSE transport for a URL ending in /sse): stream (calls echo, pingme, drop_end, drop_cut),
+// noget (GET -> 405; echo, idle, echo), json (application/json answers; echo x2). Cases:
+// a: DELETE with Mcp-Session-Id on close (SHOULD); b: 405 on GET, client keeps working (server MUST 405 or SSE);
+// c: 202 + empty body for notifications and the client's response to a server ping (MUST); d: response stream closed
+// (end) or cut (TCP) after an event with id and retry: 500 -> GET + Last-Event-ID (SHOULD), waits retry (MUST), or a
+// clean failure; a hang is a finding; e: client MUST support application/json and SSE answers; f: MCP-Protocol-Version
+// on every request after initialize (MUST, 2025-06-18+), plus the other client MUSTs the log shows: Mcp-Session-Id on
+// every later request, POST Accept lists application/json and text/event-stream, GET Accept lists text/event-stream.
+type TEvent = { t: number; http?: string; mode: string; sid: string | null; pv?: string | null; accept?: string | null; lastEventId?: string | null; kind?: string; tool?: string | null; note?: string; version?: string; asked?: string; eventId?: string };
+async function runHttpTransport(clientName: string, make: (env: Record<string, string>, target?: Target) => Promise<Client>, capMs: number): Promise<Result> {
+    const { spawn } = await import('node:child_process');
+    const port = 43000 + (process.pid % 2000);
+    const eventLog = path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
+    const server = await new Promise<import('node:child_process').ChildProcess>((resolve, reject) => {
+        const p = spawn(path.join(ROOT, 'node_modules/.bin/tsx'), [path.join(ROOT, 'server/transport_server.ts'), '--port', String(port)], { stdio: ['ignore', 'ignore', 'pipe'], detached: true, env: { ...process.env, SEAMS_EVENT_LOG: eventLog } });
+        p.stderr!.on('data', d => String(d).includes('listening') && resolve(p));
+        p.on('exit', code => reject(new Error(`transport server exited with code ${code}`)));
+    });
+    const base = { client: clientName, clientVersion: 'unknown', scenario: 'httptransport', transport: 'http' as const };
+    const t0 = Date.now();
+    const cap = Math.min(capMs, 20_000);
+    const ok = (r: Settled, re: RegExp) => r.state === 'resolved' && re.test(JSON.stringify(r.value));
+    const runs: Record<string, Record<string, Settled> & { connect?: Settled }> = {};
+    const calls: Record<string, [string, Record<string, unknown>][]> = {
+        stream: [['echo', { text: 'one' }], ['pingme', {}], ['drop_end', {}], ['drop_cut', {}]],
+        noget: [['echo', { text: 'one' }], ['idle', {}], ['echo', { text: 'two' }]],
+        json: [['echo', { text: 'one' }], ['echo', { text: 'two' }]]
+    };
+    try {
+        for (const [mode, steps] of Object.entries(calls)) {
+            const r: (typeof runs)[string] = (runs[mode] = {});
+            const connecting = make({}, { url: `http://127.0.0.1:${port}/mcp/${mode}` });
+            r.connect = await settle(connecting, cap);
+            if (r.connect.state !== 'resolved') {
+                if (r.connect.state === 'pending') connecting.then(c => c.close(), () => {});
+                continue;
+            }
+            const client = r.connect.value as Client;
+            base.clientVersion = client.version;
+            if (client.unsupported?.includes('session')) return { ...base, outcome: 'unsupported (no HTTP)', durationMs: 0, detail: null };
+            for (const [i, [tool, args]] of steps.entries()) {
+                if (tool === 'idle') await new Promise(res => setTimeout(res, 1500));
+                else r[`${i}:${tool}`] = await settle(client.call(tool, args), cap);
+            }
+            r.close = await settle(client.close(), 15_000);
+            await new Promise(res => setTimeout(res, 1000));
+        }
+        const ev: TEvent[] = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+        const sessionsOf = (mode: string) => ev.filter(e => e.note === 'session' && e.mode === mode);
+        const reqs = (mode: string) => ev.filter(e => e.http && e.mode === mode);
+        const res: Record<string, string> = {};
+        const connectFail = (mode: string) => {
+            const c = runs[mode]?.connect;
+            return !c || c.state === 'resolved' ? '' : c.state === 'pending' ? 'CONNECT HANGS' : `connect fails: ${c.error.slice(0, 80)}`;
+        };
+        // a
+        const sseSessions = sessionsOf('stream');
+        const deleted = sseSessions.filter(s => ev.some(e => e.http === 'DELETE' && e.sid === s.sid));
+        res.a = connectFail('stream') || (!sseSessions.length ? 'no session' : deleted.length === sseSessions.length ? `DELETE sent (${deleted.length}/${sseSessions.length})` : `no DELETE (${deleted.length}/${sseSessions.length} sessions)`);
+        // b
+        const nb = runs.noget ?? {};
+        const gets = reqs('noget').filter(e => e.http === 'GET' && !e.lastEventId).length;
+        const bOk = ['0:echo', '2:echo'].filter(k => nb[k] && ok(nb[k], /echo:(one|two)/)).length;
+        res.b = connectFail('noget') || `${bOk === 2 ? 'works' : `BROKEN (${['0:echo', '2:echo'].map(k => (nb[k] ? describe(nb[k]) : '-')).join(', ')})`} after ${gets} GET->405`;
+        // c
+        const ss = runs.stream ?? {};
+        const ping = ss['1:pingme'];
+        const notif = ev.filter(e => e.kind === 'notifications/initialized').length;
+        res.c = connectFail('stream') || (ping && ok(ping, /client answered ping/) ? `ok (initialized x${notif}, ping response -> 202)` : ping && ok(ping, /no answer to ping/) ? 'ping NOT answered' : `pingme ${ping ? describe(ping) : '-'}`);
+        // d
+        const drop = (k: string, tool: string) => {
+            const r = ss[k];
+            if (!r) return '-';
+            const d = ev.find(e => e.note === 'drop' && e.tool === tool);
+            const resume = d && ev.find(e => e.http === 'GET' && e.lastEventId === d.eventId);
+            const resent = ev.filter(e => e.kind === 'tools/call' && e.tool === tool).length > 1;
+            const wait = d && resume ? ` after ${resume.t - d.t} ms${resume.t - d.t < 500 ? ' (IGNORES retry: 500)' : ''}` : '';
+            if (r.state === 'pending') return `HANGS${resume ? ' (resumed GET sent)' : ''}`;
+            if (ok(r, /replayed after resume/)) return `resumed via GET Last-Event-ID${wait}`;
+            if (ok(r, /answered the re-sent request/)) return 're-sent the POST';
+            return `${describe(r)}${resume ? ' (GET sent)' : resent ? ' (re-sent)' : ''}`;
+        };
+        res.d = connectFail('stream') || `end: ${drop('2:drop_end', 'drop_end')}; cut: ${drop('3:drop_cut', 'drop_cut')}`;
+        // e
+        const nj = runs.json ?? {};
+        const eOk = ['0:echo', '1:echo'].filter(k => nj[k] && ok(nj[k], /echo:(one|two)/)).length;
+        res.e = connectFail('json') || (eOk === 2 ? 'ok' : `BROKEN (${['0:echo', '1:echo'].map(k => (nj[k] ? describe(nj[k]) : '-')).join(', ')})`);
+        if (runs.stream?.['0:echo'] && !ok(runs.stream['0:echo'], /echo:one/)) res.e += `; SSE echo ${describe(runs.stream['0:echo'])}`;
+        // f and the other client MUSTs, over every request after initialize in a session the client opened
+        const versionOf = new Map(ev.filter(e => e.note === 'session').map(e => [e.sid, e.version!]));
+        const later = ev.filter(e => e.http && e.kind !== 'initialize' && e.kind !== 'server/discover');
+        const withSession = later.filter(e => e.sid && versionOf.has(e.sid));
+        const needPv = withSession.filter(e => versionOf.get(e.sid)! >= '2025-06-18');
+        const badPv = needPv.filter(e => e.pv !== versionOf.get(e.sid));
+        const versions = [...new Set(versionOf.values())].join(',');
+        res.f = !needPv.length ? `n/a (negotiated ${versions || 'none'})` : badPv.length ? `MISSING/WRONG on ${badPv.length}/${needPv.length} (${[...new Set(badPv.map(e => `${e.http} ${e.kind ?? ''}: ${e.pv ?? 'none'}`.trim()))].slice(0, 3).join('; ')})` : `ok on ${needPv.length} (${versions})`;
+        const must: string[] = [];
+        const noSid = later.filter(e => !e.sid && ev.some(s => s.note === 'session' && s.mode === e.mode && s.t < e.t));
+        if (noSid.length) must.push(`no Mcp-Session-Id on ${noSid.length} (${[...new Set(noSid.map(e => `${e.http} ${e.kind ?? ''}`.trim()))].join(', ')})`);
+        const posts = ev.filter(e => e.http === 'POST');
+        const badAccept = posts.filter(e => !/application\/json/.test(e.accept ?? '') || !/text\/event-stream/.test(e.accept ?? ''));
+        if (badAccept.length) must.push(`POST Accept ${[...new Set(badAccept.map(e => e.accept ?? 'none'))].join(' | ')} on ${badAccept.length}/${posts.length}`);
+        // Only GETs inside a session: a sessionless GET before initialize is a probe (mcp-use), not the listen stream.
+        const badGet = ev.filter(e => e.http === 'GET' && e.sid && !/text\/event-stream/.test(e.accept ?? ''));
+        if (badGet.length) must.push(`GET Accept ${[...new Set(badGet.map(e => e.accept ?? 'none'))].join(' | ')} on ${badGet.length}`);
+        const outcome = `a: ${res.a}; b: ${res.b}; c: ${res.c}; d: ${res.d}; e: ${res.e}; f: ${res.f}; other MUSTs: ${must.join('; ') || 'ok'}`;
+        return { ...base, outcome, durationMs: Date.now() - t0, detail: { runs, sessions: ev.filter(e => e.note === 'session'), requests: ev.filter(e => e.http).length, events: ev.slice(0, 120) } };
+    } finally {
+        await new Promise(r => (server.once('exit', r), process.kill(-server.pid!, 'SIGKILL'))).catch(() => {});
+    }
+}
+
 // Scenario "oldserver": run with SEAMS_SERVER_CMD='["python3","server/old_server.py"]' and OLD_PROTOCOL
 // (default 2024-11-05). The server only speaks that version, so the handshake itself is under test:
 // connect gets its own timeout, and the server log shows what the client sent.
@@ -1543,6 +1656,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
     if (scenario === 'session') return runSession(clientName, make, capMs);
     if (scenario === 'oldserver') return runOldServer(clientName, make, capMs);
+    if (scenario === 'httptransport') return runHttpTransport(clientName, make, capMs);
     // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.
     const targetUrl = process.env.SEAMS_TARGET_URL;
     // That server writes its events where its own SEAMS_EVENT_LOG points; pass the same path here (emptied per run).

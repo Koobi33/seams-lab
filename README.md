@@ -130,6 +130,10 @@ SEAMS_TARGET_URL=http://127.0.0.1:3333/mcp SEAMS_EVENT_LOG=/tmp/ev.log npm run s
 # toolmeta (tools/list edge cases: inputSchema {"type":"object"}, $defs/$ref, anyOf/oneOf, additionalProperties map, ["string","null"],
 # enum + default; names with '.', '-' and 128 chars; structuredContent that breaks outputSchema, only, duplicated as text, an array;
 # title/annotations/icons/_meta) needs SEAMS_TOOLMETA=1 on the server; adapters expose the model-facing list as extra tools.list.
+# httptransport (Streamable HTTP rules, 2025 era) starts its own hand-written server/transport_server.ts: DELETE on close,
+# 405 on GET, 202 for notifications and responses, response stream closed or cut after an event id (resume with GET +
+# Last-Event-ID, retry respected, or a clean failure), application/json answers, MCP-Protocol-Version and the other header MUSTs
+npm run seams-lab -- run --client mcp-sdk --scenario httptransport
 
 # Hung tool across clients (MCP TS SDK v2, LangChain)
 npx tsx probes/cmp-hang.ts v2           # or: lc
