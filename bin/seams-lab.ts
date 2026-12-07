@@ -671,7 +671,8 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             const r = await settle(client.call('slow_task', { seconds: 5 }, { signal: ac.signal }), capMs);
             await new Promise(res => setTimeout(res, 5000)); // let the server finish or stop
             const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : [];
-            const stopped = server.some(l => l.includes('cancelled'));
+            // Only the tool's own stop line: the log also has recv/sent lines that mention 'cancelled'.
+            const stopped = server.some(l => l.startsWith('slow_task cancelled after'));
             return { ...base, outcome: stopped ? 'server stopped' : 'server ran to the end', durationMs: r.durationMs, detail: { client: r, server } };
         }
         if (scenario === 'big') {
