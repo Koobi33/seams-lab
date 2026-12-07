@@ -103,6 +103,11 @@ const BLOBS: Record<string, () => { mimeType?: string; bytes: Buffer }> = {
     'lab://large': () => ({ mimeType: 'application/octet-stream', bytes: noise(5 * 1024 * 1024, 11) })
 };
 const MULTI_BIN = () => noise(2048, 13);
+// promptget scenario (SEAMS_PROMPTGET=1): prompts/get edge cases (spec 2025-11-25 server/prompts). Raw handlers, so each
+// message goes out exactly as built: arguments echoed, mixed roles, image + audio, embedded text + blob, resource_link.
+const PROMPTGET = process.env.SEAMS_PROMPTGET === '1';
+const PG_AUDIO = () => noise(3000, 17);
+const PG_BIN = () => noise(2048, 19);
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex').slice(0, 16);
 let counter = 0;
 let extras = 0;
@@ -114,7 +119,7 @@ let lastListenId: unknown;
 const buildServer = (): McpServer => {
     const server = new McpServer(
         { name: 'seams-lab', version: '0.1.0' },
-        { capabilities: { tools: {}, ...(LOGGING && { logging: {} }), ...(SUBSCRIBE && { resources: { listChanged: true, ...(!NOSUB && { subscribe: true }) } }), ...(COMPLETE && { completions: {}, prompts: {}, resources: {} }), ...(RESBLOB && { resources: {} }) } }
+        { capabilities: { tools: {}, ...(LOGGING && { logging: {} }), ...(SUBSCRIBE && { resources: { listChanged: true, ...(!NOSUB && { subscribe: true }) } }), ...(COMPLETE && { completions: {}, prompts: {}, resources: {} }), ...(RESBLOB && { resources: {} }), ...(PROMPTGET && { prompts: {} }) } }
     );
     const lowLevel = server.server as unknown as { setNotificationHandler: Function; _oncancel(n: unknown): Promise<void> };
     lowLevel.setNotificationHandler('notifications/cancelled', (n: { params: { requestId?: unknown } }) =>
@@ -496,6 +501,44 @@ const buildServer = (): McpServer => {
             }
             event(`resblob read miss ${uri}`);
             throw new ResourceNotFoundError(uri, `Resource ${uri} not found`);
+        });
+    }
+
+    // promptget scenario: pg_args (req required, opt and big optional) echoes the arguments it got; a missing req or an
+    // unknown name answers -32602 (spec: invalid prompt name or missing required arguments). Every get is logged with
+    // its arguments; blobs log sha256 prefix and length like resblob.
+    if (PROMPTGET) {
+        const arg = (name: string, required: boolean) => ({ name, description: name, required });
+        const prompts = [
+            { name: 'pg_args', description: 'echoes its arguments', arguments: [arg('req', true), arg('opt', false), arg('big', false)] },
+            { name: 'pg_roles', description: 'user/assistant turns' },
+            { name: 'pg_image', description: 'image and audio content' },
+            { name: 'pg_resource', description: 'embedded resources, text and blob' },
+            { name: 'pg_link', description: 'resource_link content' }
+        ];
+        server.server.setRequestHandler('prompts/list', async () => ({ prompts }));
+        server.server.setRequestHandler('prompts/get', async req => {
+            const { name, arguments: args } = req.params as { name: string; arguments?: Record<string, string> };
+            event(`promptget get ${name} args=${JSON.stringify(args ?? null)}`);
+            const user = (content: unknown) => ({ role: 'user', content });
+            const blob = (label: string, b: Buffer, mime: string) => (event(`promptget blob ${label} sha=${sha(b)} bytes=${b.length} mime=${mime}`), b.toString('base64'));
+            if (name === 'pg_args') {
+                if (typeof args?.req !== 'string') throw Object.assign(new Error('Missing required argument: req'), { code: -32602 });
+                return { messages: [user({ type: 'text', text: `args=${JSON.stringify(args)}` })] };
+            }
+            if (name === 'pg_roles')
+                return { messages: ['user:one', 'assistant:two', 'user:three', 'assistant:four'].map(x => ({ role: x.split(':')[0], content: { type: 'text', text: `turn ${x}` } })) };
+            if (name === 'pg_image')
+                return { messages: [user({ type: 'image', mimeType: 'image/png', data: blob('image', png(), 'image/png') }), user({ type: 'audio', mimeType: 'audio/wav', data: blob('audio', PG_AUDIO(), 'audio/wav') })] };
+            if (name === 'pg_resource')
+                return {
+                    messages: [
+                        user({ type: 'resource', resource: { uri: 'lab://pg/doc.txt', mimeType: 'text/plain', text: 'embedded text part' } }),
+                        user({ type: 'resource', resource: { uri: 'lab://pg/part.bin', mimeType: 'application/octet-stream', blob: blob('resource', PG_BIN(), 'application/octet-stream') } })
+                    ]
+                };
+            if (name === 'pg_link') return { messages: [user({ type: 'text', text: 'see the linked file' }), user({ type: 'resource_link', uri: 'lab://pg/linked.txt', name: 'linked.txt', mimeType: 'text/plain' })] };
+            throw Object.assign(new Error(`Unknown prompt: ${name}`), { code: -32602 });
         });
     }
 

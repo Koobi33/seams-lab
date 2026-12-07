@@ -25,6 +25,8 @@ export type Client = {
 // logging.setLevel: arg is the level, through the client's own API; logging.config: a marker, the adapter passes
 // SEAMS_LOG_LEVEL to the client's own log level option at construction. complete (completion scenario): arg is JSON
 // {ref, argument, context?} as in completion/complete; the adapter maps it onto its own API.
+// prompts.get: arg is the name, or JSON {name, arguments} (promptget scenario).
+const pgArg = (arg?: string): { name: string; arguments: Record<string, string> } => (arg?.startsWith('{') ? JSON.parse(arg) : { name: arg!, arguments: {} });
 export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read' | 'resources.subscribe' | 'resources.unsubscribe' | 'roots.set' | 'logging.events' | 'logging.setLevel' | 'logging.config' | 'complete';
 export type SubEvent = { kind: 'updated' | 'list_changed' | 'log'; uri?: string; level?: string; logger?: string; data?: unknown };
 export type Result = {
@@ -205,7 +207,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             },
             extra: {
                 'prompts.list': () => session.connector.listPrompts(),
-                'prompts.get': name => session.connector.getPrompt(name!, {}),
+                'prompts.get': arg => (({ name, arguments: a }) => session.connector.getPrompt(name, a))(pgArg(arg)),
                 'resources.list': () => session.connector.listAllResources(),
                 'resources.templates': () => session.connector.listResourceTemplates(),
                 'resources.read': uri => session.connector.readResource(uri!),
@@ -249,7 +251,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                     : tools[name].execute!(args, { toolCallId: name, messages: [], abortSignal: options?.signal } as never),
             extra: {
                 'prompts.list': () => mcp.experimental_listPrompts(),
-                'prompts.get': name => mcp.experimental_getPrompt({ name: name! }),
+                'prompts.get': arg => mcp.experimental_getPrompt(pgArg(arg)),
                 'resources.list': () => mcp.listResources(),
                 'resources.templates': () => mcp.listResourceTemplates(),
                 'resources.read': uri => mcp.readResource({ uri: uri! })
@@ -333,7 +335,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 },
                 'resources.unsubscribe': uri => mcp.resources.unsubscribe('lab', uri!),
                 'prompts.list': () => mcp.prompts.list(),
-                'prompts.get': name => mcp.prompts.get({ serverName: 'lab', name: name! }),
+                'prompts.get': arg => (({ name, arguments: args }) => mcp.prompts.get({ serverName: 'lab', name, args }))(pgArg(arg)),
                 'resources.list': () => mcp.resources.list(),
                 'resources.templates': () => mcp.resources.templates(),
                 'resources.read': uri => mcp.resources.read('lab', uri!)
@@ -361,10 +363,11 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             // Prompts and resources as Genkit registers them for generate(): looked up by name in the client's own lists.
             extra: {
                 'prompts.list': async () => (await mcp.getActivePrompts(ai)).map(p => p.ref.name),
-                'prompts.get': async name => {
-                    const p = await mcp.getPrompt(ai, name!);
+                'prompts.get': async arg => {
+                    const { name, arguments: args } = pgArg(arg);
+                    const p = await mcp.getPrompt(ai, name);
                     if (!p) throw new Error(`getPrompt returned undefined for ${name}`);
-                    return p.render({});
+                    return p.render(args);
                 },
                 'roots.set': arg => mcp.updateRoots((JSON.parse(arg!) as { uri: string; name: string }[]).map(({ uri, name }) => ({ uri, name }))),
                 'resources.list': async () => (await mcp.getActiveResources(ai)).map((r: any) => r.__action.name),
@@ -426,10 +429,11 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             extra: {
                 ...(env.SEAMS_ROOTS_DIR && { 'roots.set': async (arg?: string) => (JSON.parse(arg!) as { dir: string }[]).forEach(({ dir }) => workspace.getDirectories().includes(dir) || workspace.addDirectory(dir)) }),
                 'prompts.list': async () => (await core.discoverPrompts('lab', mcp, ctx)).map((p: any) => p.name),
-                'prompts.get': async name => {
+                'prompts.get': async arg => {
+                    const { name, arguments: args } = pgArg(arg);
                     const p = (await core.discoverPrompts('lab', mcp, ctx)).find((x: any) => x.name === name);
                     if (!p) throw new Error(`prompt not discovered: ${name}`);
-                    return p.invoke({});
+                    return p.invoke(args);
                 },
                 'resources.list': async () => (await core.discoverResources('lab', mcp, ctx)).map((r: any) => r.uri),
                 'resources.read': async uri => {
@@ -470,7 +474,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             // v2: list* without a cursor follows nextCursor to the end.
             extra: {
                 'prompts.list': () => client.listPrompts(),
-                'prompts.get': name => client.getPrompt({ name: name! }),
+                'prompts.get': arg => client.getPrompt(pgArg(arg)),
                 'resources.list': () => client.listResources(),
                 'resources.templates': () => client.listResourceTemplates(),
                 'resources.read': uri => client.readResource({ uri: uri! }),
@@ -1118,6 +1122,32 @@ async function runLogging(client: Client, base: Omit<Result, 'outcome' | 'durati
     return { ...base, outcome, durationMs: Date.now() - t0, detail: { ...detail, d: { ...d, got: big ? { blob: big.blob?.length, list: big.list?.length } : null }, server: readServer().filter(l => /log_case|logging\/|initialized/.test(l)) } };
 }
 
+// resblob/promptget: every byte string a value carries, however the client shaped it.
+const blobs = (v: unknown, out: Buffer[] = [], depth = 0): Buffer[] => {
+    if (depth > 12 || v == null) return out;
+    if (typeof v === 'string') {
+        const data = /^data:[^,]*;base64,(.*)$/s.exec(v)?.[1];
+        if (data) out.push(Buffer.from(data, 'base64'));
+        else if (v.length >= 64 && /^[A-Za-z0-9+/_=-]+$/.test(v)) out.push(Buffer.from(v, 'base64'));
+        else if (v.length >= 64) for (const w of v.split(/[^A-Za-z0-9+/=]/)) if (w.length >= 64) out.push(Object.assign(Buffer.from(w, 'base64'), { inText: true })); // base64 inside a text dump (a matchAll overflows the stack on MBs)
+    } else if (v instanceof Uint8Array) out.push(Buffer.from(v));
+    else if (typeof v === 'object') {
+        const o = v as Record<string, unknown>;
+        if (typeof o.$bytes === 'string') out.push(Buffer.from(o.$bytes, 'base64'));
+        else if (Array.isArray(v) && v.length >= 64 && v.every(x => typeof x === 'number')) out.push(Buffer.from(v as number[]));
+        else for (const x of Object.values(o)) blobs(x, out, depth + 1);
+    }
+    return out;
+};
+// Detail without multi-MB strings.
+const preview = (v: unknown): unknown => JSON.parse(JSON.stringify(v ?? null, (_k, x) => (typeof x === 'string' && x.length > 200 ? `${x.slice(0, 60)}...<${x.length} chars>` : x instanceof Uint8Array || (x?.type === 'Buffer' && Array.isArray(x.data)) ? `<${x.length ?? x.data.length} bytes>` : x)));
+const flat = (v: unknown) => {
+    try {
+        return JSON.stringify(v, (_k, x) => (x instanceof Uint8Array ? '<bytes>' : x)) ?? '';
+    } catch {
+        return String(v);
+    }
+};
 // completion scenario. Spec 2025-11-25 server/utilities/completion (same in 2026-07-28): completion/complete with a
 // ref/prompt or ref/resource ref, the argument being typed and context.arguments with ones already chosen; the
 // result has at most 100 values, optional total and hasMore. Cases: (e) prompt argument and resource template
@@ -1138,32 +1168,6 @@ async function runResBlob(client: Client, base: Omit<Result, 'outcome' | 'durati
     const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
     if (!read) return { ...base, outcome: 'no resources API', durationMs: 0, detail: null };
     const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex').slice(0, 16);
-    // Every byte string the value carries, however the client shaped it.
-    const blobs = (v: unknown, out: Buffer[] = [], depth = 0): Buffer[] => {
-        if (depth > 12 || v == null) return out;
-        if (typeof v === 'string') {
-            const data = /^data:[^,]*;base64,(.*)$/s.exec(v)?.[1];
-            if (data) out.push(Buffer.from(data, 'base64'));
-            else if (v.length >= 64 && /^[A-Za-z0-9+/_=-]+$/.test(v)) out.push(Buffer.from(v, 'base64'));
-            else if (v.length >= 64) for (const w of v.split(/[^A-Za-z0-9+/=]/)) if (w.length >= 64) out.push(Object.assign(Buffer.from(w, 'base64'), { inText: true })); // base64 inside a text dump (a matchAll overflows the stack on MBs)
-        } else if (v instanceof Uint8Array) out.push(Buffer.from(v));
-        else if (typeof v === 'object') {
-            const o = v as Record<string, unknown>;
-            if (typeof o.$bytes === 'string') out.push(Buffer.from(o.$bytes, 'base64'));
-            else if (Array.isArray(v) && v.length >= 64 && v.every(x => typeof x === 'number')) out.push(Buffer.from(v as number[]));
-            else for (const x of Object.values(o)) blobs(x, out, depth + 1);
-        }
-        return out;
-    };
-    // Detail without multi-MB strings.
-    const preview = (v: unknown): unknown => JSON.parse(JSON.stringify(v ?? null, (_k, x) => (typeof x === 'string' && x.length > 200 ? `${x.slice(0, 60)}...<${x.length} chars>` : x instanceof Uint8Array || (x?.type === 'Buffer' && Array.isArray(x.data)) ? `<${x.length ?? x.data.length} bytes>` : x)));
-    const flat = (v: unknown) => {
-        try {
-            return JSON.stringify(v, (_k, x) => (x instanceof Uint8Array ? '<bytes>' : x)) ?? '';
-        } catch {
-            return String(v);
-        }
-    };
     const served = (uri: string) => {
         const l = readServer().filter(x => x.startsWith(`resblob read ${uri} `)).pop() ?? '';
         return { sha: /sha=(\w+)/.exec(l)?.[1], bytes: Number(/bytes=(\d+)/.exec(l)?.[1]) };
@@ -1221,6 +1225,102 @@ async function runResBlob(client: Client, base: Omit<Result, 'outcome' | 'durati
     const alive = after.state === 'resolved' && errorShape(after.value) === 'success';
     const outcome = `png: ${a.text}; nomime: ${b.text}; multi: ${cText}; 5MB: ${d.text}; template: ${listed}${eText}; missing: ${f1}; missing_old: ${f2}${alive ? '' : `; next call: ${describe(after)}`}`;
     return { ...base, outcome, durationMs: [a, b, c, d].reduce((n, x) => n + x.r.durationMs, 0), detail: { ...detail, rawTemplateUri: raw, server: readServer().filter(l => l.startsWith('resblob')) } };
+}
+
+// promptget scenario (SEAMS_PROMPTGET=1), spec 2025-11-25 server/prompts: prompts/get takes a name and string
+// arguments; messages carry role user|assistant and one content block each (text, image, audio, embedded resource with
+// text or blob, resource_link); an unknown name or a missing required argument is -32602. Every get goes through the
+// client's own prompts API (Client.extra), so for agent-facing adapters (Genkit, Gemini CLI, Semantic Kernel, mcp-use)
+// the value is what the agent gets. Blobs count as intact as in resblob (sha256 the server logged).
+// (a) pg_args with req (unicode, quotes, newline), opt "" and big (64 KB) reach the server unchanged; (b) pg_args
+// without req; (c) pg_roles: user/assistant/user/assistant kept in order with roles; (d) pg_image: PNG image + audio;
+// (e) pg_resource: embedded text and embedded blob; (f) pg_link: resource_link uri; (g) unknown name pg_nope.
+async function runPromptGet(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, capMs: number): Promise<Result> {
+    const { createHash } = await import('node:crypto');
+    const get = client.extra?.['prompts.get'];
+    if (!get) return { ...base, outcome: 'no prompts API', durationMs: 0, detail: null };
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex').slice(0, 16);
+    const detail: Record<string, unknown> = {};
+    let ms = 0;
+    const call = async (label: string, name: string, args: Record<string, string> = {}) => {
+        const r = await settle(get(JSON.stringify({ name, arguments: args })), Math.min(capMs, 30_000));
+        ms += r.durationMs;
+        detail[label] = r.state === 'resolved' ? { ...r, value: preview(r.value) } : r;
+        return r;
+    };
+    const fails = (r: Settled) => (r.state === 'rejected' ? `fails: ${r.error.replace(/\s+/g, ' ').slice(0, 90)}` : 'HANGS');
+    // (a)
+    const ARGS = { req: 'Zoë 東京 🚀 "q" \\ a\nb', opt: '', big: '0123456789abcdef'.repeat(4096) };
+    const a = await call('args', 'pg_args', ARGS);
+    const gotArgs = (() => {
+        const l = readServer().filter(x => x.startsWith('promptget get pg_args ')).pop();
+        return l ? (JSON.parse(l.slice(l.indexOf('args=') + 5)) as Record<string, string> | null) : undefined;
+    })();
+    const aText =
+        a.state !== 'resolved'
+            ? fails(a)
+            : !gotArgs
+              ? 'no get reached the server'
+              : (Object.entries(ARGS).map(([k, v]) => (gotArgs[k] === v ? '' : !(k in gotArgs) ? `${k} DROPPED` : `${k} CHANGED (${JSON.stringify(gotArgs[k]).slice(0, 30)})`)).filter(Boolean).join(', ') || 'intact') +
+                (flat(a.value).includes('args=') ? '' : ', echo text LOST');
+    // (b), (g): the server's -32602, as the caller sees it.
+    const miss = async (label: string, name: string, args: Record<string, string>) => {
+        const mark = readServer().length;
+        const r = await call(label, name, args);
+        const reached = readServer().slice(mark).some(l => l.startsWith(`promptget get ${name} `));
+        const where = reached ? '' : ' (client-side, no get sent)';
+        if (r.state === 'rejected') return `rejects${where}: ${r.error.replace(/\s+/g, ' ').slice(0, 80)}`;
+        if (r.state === 'pending') return 'HANGS';
+        const s = flat(r.value);
+        return /-32602|missing|unknown|not found|error|invalid/i.test(s) ? `error as value${where} (${s.replace(/\s+/g, ' ').slice(0, 70)})` : `SILENT (${s.slice(0, 60)})`;
+    };
+    const b = await miss('missing_arg', 'pg_args', { opt: 'x' });
+    // (c) every object with a string role, and the turn texts under it.
+    const c = await call('roles', 'pg_roles');
+    let cText = fails(c);
+    if (c.state === 'resolved') {
+        const seen: { role: string; turn: string }[] = [];
+        const walk = (v: unknown, role?: string, depth = 0) => {
+            if (depth > 12 || v == null) return;
+            if (typeof v === 'string') {
+                for (const m of v.matchAll(/turn (user|assistant):(one|two|three|four)/g)) seen.push({ role: role ?? '', turn: m[0] });
+                return;
+            }
+            if (typeof v !== 'object') return;
+            const o = v as Record<string, unknown>;
+            const r = typeof o.role === 'string' ? o.role : typeof (o.role as { value?: unknown })?.value === 'string' ? (o.role as { value: string }).value : role;
+            for (const [k, x] of Object.entries(o)) if (k !== 'role') walk(x, r, depth + 1);
+        };
+        walk(c.value);
+        // One entry per turn (a client may keep both messages and a flat text view): the one with a role, if any.
+        const turns = [...new Set(seen.map(x => x.turn))].map(t => seen.find(x => x.turn === t && x.role) ?? seen.find(x => x.turn === t)!);
+        const want = ['turn user:one', 'turn assistant:two', 'turn user:three', 'turn assistant:four'];
+        const norm = (r: string) => (/^(assistant|model|ai)$/i.test(r) ? 'assistant' : /^(user|human)$/i.test(r) ? 'user' : r || 'none');
+        const order = turns.map(t => t.turn).join() === want.join() ? 'in order' : `ORDER ${turns.map(t => t.turn.split(':')[1]).join(',') || 'none found'}`;
+        const roles = turns.filter(t => norm(t.role) !== t.turn.split(' ')[1].split(':')[0]);
+        cText = `${order}, ${!roles.length ? 'roles kept' : turns.every(t => !t.role) ? 'NO ROLES (flattened)' : `ROLES WRONG (${roles.map(t => `${t.turn.split(':')[1]}=${t.role || 'none'}`).join(',')})`}`;
+    }
+    // (d), (e): blobs by the sha the server logged for this label.
+    const blobState = (v: unknown, label: string) => {
+        const want = readServer().filter(l => l.startsWith(`promptget blob ${label} `)).pop();
+        const w = { sha: /sha=(\w+)/.exec(want ?? '')?.[1], bytes: Number(/bytes=(\d+)/.exec(want ?? '')?.[1]) };
+        // Leave out the prompt's other blobs (the image is not an altered audio).
+        const others = readServer().filter(l => l.startsWith('promptget blob ') && !l.startsWith(`promptget blob ${label} `)).map(l => /sha=(\w+)/.exec(l)?.[1]);
+        const got = blobs(v).filter(x => !others.includes(sha(x)));
+        const hits = got.filter(x => sha(x) === w.sha);
+        return hits.length ? (hits.every(x => (x as { inText?: boolean }).inText) ? 'intact, as base64 inside text' : 'intact') : got.length ? `altered (${got.map(x => x.length).sort((p, q) => q - p)[0]} of ${w.bytes} bytes)` : 'MISSING';
+    };
+    const d = await call('image', 'pg_image');
+    const dText = d.state !== 'resolved' ? fails(d) : `image ${blobState(d.value, 'image')}, audio ${blobState(d.value, 'audio')}`;
+    const e = await call('resource', 'pg_resource');
+    const eText = e.state !== 'resolved' ? fails(e) : `text ${flat(e.value).includes('embedded text part') ? 'kept' : 'LOST'}, blob ${blobState(e.value, 'resource')}`;
+    // (f)
+    const f = await call('link', 'pg_link');
+    const fText = f.state !== 'resolved' ? fails(f) : `${flat(f.value).includes('lab://pg/linked.txt') ? 'uri kept' : 'LINK LOST'}${flat(f.value).includes('see the linked file') ? '' : ', text LOST'}`;
+    const g = await miss('unknown', 'pg_nope', {});
+    const outcome = `args: ${aText}; missing req: ${b}; roles: ${cText}; image: ${dText}; resource: ${eText}; link: ${fText}; unknown: ${g}`;
+    return { ...base, outcome, durationMs: ms, detail: { ...detail, serverArgs: gotArgs && { ...gotArgs, big: gotArgs.big && `<${gotArgs.big.length} chars>` }, server: readServer().filter(l => l.startsWith('promptget')).map(l => l.slice(0, 300)) } };
 }
 
 async function runCompletion(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string): Promise<Result> {
@@ -1321,6 +1421,8 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (/^logging/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_LOGGING: '1', ...(scenario !== 'logging' && { SEAMS_LEGACY_ONLY: '1' }), ...(scenario === 'loggingnone' && { SEAMS_NO_LOGGING: '1' }) });
     // resblob: resources/read edge cases (blobs, two contents, template, misses); not in the nightly SCENARIOS.
     if (scenario === 'resblob') Object.assign(timeoutEnv, { SEAMS_RESBLOB: '1' });
+    // promptget: prompts/get edge cases (arguments, roles, image/audio, embedded resources, resource_link, -32602); not nightly.
+    if (scenario === 'promptget') Object.assign(timeoutEnv, { SEAMS_PROMPTGET: '1' });
     if (/^completion/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_COMPLETE: '1', ...(scenario !== 'completion' && { SEAMS_LEGACY_ONLY: '1' }) });
     if (rootsDirs.length) Object.assign(timeoutEnv, { SEAMS_ROOTS: scenario === 'rootsnone' ? 'none' : 'on', ...(scenario !== 'rootsnone' && { SEAMS_ROOTS_DIR: rootsDirs[0], SEAMS_ROOTS_URI: pathToFileURL(rootsDirs[0]).href }), ...(scenario !== 'roots' && { SEAMS_LEGACY_ONLY: '1' }) });
     // srvcancel (2025 era forced) / srvcancel26: both handlers on; slow handlers mark their end in the event log
@@ -1697,6 +1799,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
         if (/^logging/.test(scenario)) return await runLogging(client, base, eventLog, scenario !== 'loggingnone', env => make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv, ...env }, targetUrl ? { url: targetUrl } : undefined));
         if (/^completion/.test(scenario)) return await runCompletion(client, base, eventLog);
         if (scenario === 'resblob') return await runResBlob(client, base, eventLog, capMs);
+        if (scenario === 'promptget') return await runPromptGet(client, base, eventLog, capMs);
         if (/^srvcancel/.test(scenario)) return await runSrvCancel(client, base, eventLog, stderrFile);
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));

@@ -72,7 +72,7 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
                 return client.complete(p.ref.type === 'ref/prompt' ? { ...p, ref: { ...p.ref, name: `lab-${p.ref.name}` } } : p);
             },
             'prompts.list': () => client.listPrompts(),
-            'prompts.get': (name?: string) => client.getPrompt({ name: `lab-${name}` }),
+            'prompts.get': (arg?: string) => (({ name, arguments: args }) => client.getPrompt({ name: `lab-${name}`, arguments: args }))(arg?.startsWith('{') ? JSON.parse(arg) : { name: arg, arguments: {} }),
             'resources.list': () => client.listResources(),
             'resources.templates': () => client.listResourceTemplates(),
             'resources.read': (uri?: string) => client.readResource({ uri: uri! })

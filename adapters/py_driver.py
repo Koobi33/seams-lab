@@ -568,10 +568,13 @@ async def open_semantic_kernel():
     def functions():
         return KernelPlugin.from_object("lab", plugin).functions
 
-    async def get(name):
-        if name not in functions():
+    async def get(name, args=None):
+        # The function load_prompts set on the plugin (KernelPlugin.from_object fails on a server whose tools have nullable fields).
+        fn = getattr(plugin, name, None)
+        if not getattr(fn, "__kernel_function__", False):
             raise KeyError(f"no kernel function for prompt {name}")
-        return {"text": "\n".join(str(m) for m in await getattr(plugin, name)())}
+        messages = await fn(**(args or {}))
+        return {"text": "\n".join(str(m) for m in messages), "messages": messages}
 
     extras = {"prompts.list": lambda: asyncio.sleep(0, list(functions())), "prompts.get": get}
     if LOGGING:
@@ -654,7 +657,7 @@ async def open_strands():
     # Public sync API; list_* take an explicit pagination_token.
     extras = {
         "prompts.list": lambda: asyncio.to_thread(client.list_prompts_sync),
-        "prompts.get": lambda name: asyncio.to_thread(client.get_prompt_sync, name, {}),
+        "prompts.get": lambda name, args=None: asyncio.to_thread(client.get_prompt_sync, name, args or {}),
         "resources.list": lambda: asyncio.to_thread(client.list_resources_sync),
         "resources.templates": lambda: asyncio.to_thread(client.list_resource_templates_sync),
         "resources.read": lambda uri: asyncio.to_thread(client.read_resource_sync, uri),
@@ -778,7 +781,7 @@ async def open_mcp_use():
 
     extras = {
         "prompts.list": lambda: as_tools("prompts"),
-        "prompts.get": lambda name: use("prompts", name, {}),
+        "prompts.get": lambda name, args=None: use("prompts", name, args or {}),
         "resources.list": lambda: as_tools("resources"),
         "resources.read": lambda uri: use("resources", uri.removeprefix("lab://"), {"uri": uri}),
         # MCPClient takes a message_handler; the session's connector holds the ClientSession.
@@ -820,15 +823,17 @@ async def main():
 
     async def run(req_id, name, args, method=None):
         try:
-            value = await (extras[method](*([name] if name else [])) if method else call(name, args))
-            out({"id": req_id, "ok": jsonable(value) if method == "resources.read" else value})
+            # promptget: prompts.get arg may be JSON {name, arguments}.
+            params = (lambda d: [d["name"], d.get("arguments")])(json.loads(name)) if method == "prompts.get" and name and name.startswith("{") else [name] if name else []
+            value = await (extras[method](*params) if method else call(name, args))
+            out({"id": req_id, "ok": jsonable(value) if method in ("resources.read", "prompts.get") else value})
         except asyncio.CancelledError:
             out({"id": req_id, "error": "cancelled", "kind": "CancelledError"})
         except BaseException as e:  # report everything the framework raises, including ExceptionGroup
             out({"id": req_id, "error": str(e) or type(e).__name__, "kind": type(e).__name__})
 
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader()
+    reader = asyncio.StreamReader(limit=64 * 1024 * 1024)  # promptget sends a 64 KB argument; the default limit is 64 KiB
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
     while line := await reader.readline():
         msg = json.loads(line)

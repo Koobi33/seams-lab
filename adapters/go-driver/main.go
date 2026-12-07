@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -272,7 +273,14 @@ func extra(ctx context.Context, s *mcp.ClientSession, method, arg string) (any, 
 	case "prompts.list":
 		return all(s.Prompts(ctx, nil))
 	case "prompts.get":
-		return s.GetPrompt(ctx, &mcp.GetPromptParams{Name: arg})
+		// arg is the name, or JSON {name, arguments} (promptget scenario).
+		p := mcp.GetPromptParams{Name: arg}
+		if strings.HasPrefix(arg, "{") {
+			if err := json.Unmarshal([]byte(arg), &p); err != nil {
+				return nil, err
+			}
+		}
+		return s.GetPrompt(ctx, &p)
 	case "resources.list":
 		return all(s.Resources(ctx, nil))
 	case "resources.templates":

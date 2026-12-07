@@ -251,7 +251,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Err(e) => Ok(json!({"parse_error": e.to_string()})),
                         },
                         "prompts.list" => client.list_all_prompts().await.map(|v| json!(v)),
-                        "prompts.get" => client.get_prompt(GetPromptRequestParams::new(arg)).await.map(|v| json!(v)),
+                        // arg is the name, or JSON {name, arguments} (promptget scenario).
+                        "prompts.get" => match if arg.starts_with('{') { serde_json::from_str::<GetPromptRequestParams>(&arg) } else { Ok(GetPromptRequestParams::new(arg)) } {
+                            Ok(p) => client.get_prompt(p).await.map(|v| json!(v)),
+                            Err(e) => Ok(json!({"parse_error": e.to_string()})),
+                        },
                         "resources.list" => client.list_all_resources().await.map(|v| json!(v)),
                         "resources.templates" => client.list_all_resource_templates().await.map(|v| json!(v)),
                         _ => client.read_resource(ReadResourceRequestParams::new(arg)).await.map(|v| json!(v)),

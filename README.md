@@ -125,6 +125,8 @@ SEAMS_TARGET_URL=http://127.0.0.1:3333/mcp SEAMS_EVENT_LOG=/tmp/ev.log npm run s
 # SEAMS_COMPLETE, SEAMS_SUBSCRIBE=1|nosub). On 2026-07-28 stray_updated writes into the client's last listen stream.
 # resblob (resources/read: PNG and 5 MB blobs, blob without mimeType, text + blob in one read, lab://items/{id}, misses as
 # -32602 and -32002) needs SEAMS_RESBLOB=1 on the server; goose needs SEAMS_GOOSE_BUILTIN=extensionmanager for read_resource.
+# promptget (prompts/get: arguments with unicode, "" and 64 KB, missing required argument and unknown name as -32602, user/assistant
+# order, image + audio, embedded text + blob, resource_link) needs SEAMS_PROMPTGET=1 on the server.
 
 # Hung tool across clients (MCP TS SDK v2, LangChain)
 npx tsx probes/cmp-hang.ts v2           # or: lc
