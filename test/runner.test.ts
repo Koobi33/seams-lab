@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { existsSync } from 'node:fs';
-import { runMatrix, runScenario, sameOutcome } from '../bin/seams-lab.ts';
+import { spawn } from 'node:child_process';
+import { CLIENTS, runMatrix, runScenario, sameOutcome } from '../bin/seams-lab.ts';
 
 for (const client of ['ai-sdk', 'langchain', 'mcp-sdk', 'mastra']) {
     test(`${client}: errors reports the tool error`, async () => {
@@ -22,6 +23,19 @@ test('mcp-sdk: exit rejects the pending call', async () => {
 test('unknown client and scenario are rejected', async () => {
     await assert.rejects(runScenario('nope', 'errors'), /unknown client/);
     await assert.rejects(runScenario('mcp-sdk', 'nope', 5_000), /unknown scenario/);
+});
+
+test('a stuck cell ends at its hard cap and its child processes are killed', async () => {
+    let child: ReturnType<typeof spawn> | undefined;
+    CLIENTS.stuck = async () => ((child = spawn('sleep', ['60'])), { version: '0', call: () => new Promise(() => {}), close: () => new Promise(() => {}) });
+    try {
+        const r = await runScenario('stuck', 'hang', 500);
+        assert.equal(r.outcome, 'cell timeout after 2000 ms');
+        await new Promise(r => setTimeout(r, 100));
+        assert.equal(child!.signalCode, 'SIGKILL');
+    } finally {
+        delete CLIENTS.stuck;
+    }
 });
 
 test('mcp-sdk: parallel answers are not mixed up', async () => {

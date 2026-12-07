@@ -151,7 +151,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const { litellmClient } = await import('../adapters/litellm.ts');
         const { execFileSync } = await import('node:child_process');
         const version = execFileSync(path.join(ROOT, '.venv-litellm/bin/python'), ['-c', 'import importlib.metadata as m; print(m.version("litellm"))']).toString().trim();
-        return litellmClient(ROOT, [SERVER.command, ...SERVER.args], env, version);
+        return litellmClient(ROOT, [SERVER.command, ...SERVER.args], env, version, elicitAnswer as never);
     },
     rmcp: async (env, target) => {
         // The driver is built with the stdio transport only.
@@ -826,7 +826,33 @@ async function runSampling(client: Client, base: Omit<Result, 'outcome' | 'durat
     return { ...base, outcome, durationMs: Date.now() - t0, detail: { first, params, thrown, image, tools, server: readServer().filter(l => /sample_case|response id/.test(l)) } };
 }
 
+// Child processes of this runner (whole tree), to kill what a cell left behind.
+const descendants = async () => {
+    const { execFileSync } = await import('node:child_process');
+    const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=']).toString().trim().split('\n').map(l => l.trim().split(/\s+/).map(Number));
+    const out: number[] = [];
+    for (let i = 0, q = [process.pid]; i < q.length; i++) for (const [pid, ppid] of rows) if (ppid === q[i]) out.push(pid), q.push(pid);
+    return out;
+};
+
+// Hard cap on a whole cell (adapter start, all calls, close): settle() caps single calls only. On timeout, and after
+// every cell, kill the processes the cell started, so a stuck adapter or a leftover server can't stall the next cell.
 export async function runScenario(clientName: string, scenario: string, capMs = 75_000): Promise<Result> {
+    const before = new Set(await descendants());
+    const cellMs = 4 * capMs;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+        return await Promise.race([
+            runCell(clientName, scenario, capMs),
+            new Promise<Result>(resolve => (timer = setTimeout(() => resolve({ client: clientName, clientVersion: '?', scenario, transport: 'stdio', outcome: `cell timeout after ${cellMs} ms`, durationMs: cellMs, detail: null }), cellMs)))
+        ]);
+    } finally {
+        clearTimeout(timer);
+        for (const pid of await descendants()) if (!before.has(pid)) try { process.kill(pid, 'SIGKILL'); } catch {}
+    }
+}
+
+async function runCell(clientName: string, scenario: string, capMs: number): Promise<Result> {
     const make = CLIENTS[clientName];
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
     if (scenario === 'session') return runSession(clientName, make, capMs);
@@ -1223,7 +1249,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
         }
         throw new Error(`unknown scenario: ${scenario} (${SCENARIOS.join(', ')})`);
     } finally {
-        await client.close().catch(() => {});
+        await settle(client.close(), 15_000);
     }
 }
 
@@ -1248,7 +1274,9 @@ export async function runMatrix(clients: string[], scenarios: string[], prev: Ro
     for (const client of clients)
         for (const scenario of scenarios) {
             try {
+                const t0 = Date.now();
                 rows.push(await runScenario(client, scenario, capMs));
+                if (process.env.SEAMS_DEBUG) console.error(`[matrix] ${client} ${scenario}: ${Date.now() - t0} ms`);
             } catch (error) {
                 rows.push({ client, scenario, outcome: 'runner error', error: error instanceof Error ? error.message : String(error) });
             }

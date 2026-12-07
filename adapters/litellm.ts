@@ -18,7 +18,9 @@ const freePort = () =>
         });
     });
 
-export async function litellmClient(root: string, serverCmd: string[], env: Record<string, string>, version: string) {
+// elicitAnswer comes from the runner as an argument: importing bin/seams-lab.ts from here deadlocks when it is the entry
+// module still in its top-level await (the import waits for that await, which waits for this adapter).
+export async function litellmClient(root: string, serverCmd: string[], env: Record<string, string>, version: string, elicitAnswer?: (params: never) => Promise<unknown>) {
     const port = await freePort();
     const dir = mkdtempSync(path.join(tmpdir(), 'seams-litellm-'));
     const config = path.join(dir, 'config.yaml');
@@ -46,10 +48,7 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
     // elicit2: the downstream client answers elicitation (elicitAnswer), so the gateway's relay is under test.
     const elicit = env.SEAMS_ELICIT === '1';
     const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, elicit ? { capabilities: { elicitation: { form: {} } }, ...(!env.SEAMS_LEGACY_ONLY && { versionNegotiation: { mode: 'auto' as const } }) } : undefined);
-    if (elicit) {
-        const { elicitAnswer } = await import('../bin/seams-lab.ts');
-        client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
-    }
+    if (elicit && elicitAnswer) client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/`), { requestInit: { headers: { 'x-litellm-api-key': `Bearer ${KEY}` } } }));
     return {
         version,
