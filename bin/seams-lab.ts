@@ -722,9 +722,9 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             // so a client that resets its timeout on progress still dies at its default (n8n#46404).
             const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
             const deadline = Date.now() + Math.max(1000, (seconds + 5) * 1000 - r.durationMs);
-            while (!readServer().some(l => l.includes('slow_progress')) && Date.now() < deadline) await new Promise(res => setTimeout(res, 500));
+            while (!readServer().some(l => l.includes('slow_progress') && l.includes('progress token')) && Date.now() < deadline) await new Promise(res => setTimeout(res, 500));
             const server = readServer();
-            const tokenLine = server.find(l => l.includes('slow_progress'));
+            const tokenLine = server.find(l => l.includes('slow_progress') && l.includes('progress token'));
             const token = !tokenLine ? 'unknown' : /progress token: none/.test(tokenLine) ? 'none' : 'sent';
             const outcome = token === 'none' ? `${ended}, no progress token` : ended;
             return { ...base, outcome, durationMs: r.durationMs, detail: { ...r, progressToken: token, server } };
