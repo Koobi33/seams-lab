@@ -165,7 +165,7 @@ const buildServer = (): McpServer => {
         'slow_task',
         {
             description: 'Simulated long job: works for the given number of seconds, stops early if cancelled',
-            inputSchema: z.object({ seconds: z.number().int().min(1).max(120), ignoreCancel: z.boolean().optional() })
+            inputSchema: z.object({ seconds: z.number().int().min(1).max(120), ignoreCancel: z.boolean().nullish() })
         },
         async ({ seconds, ignoreCancel: ignore }, ctx) => {
             if (ignore) ignoreCancel.add(ctx.mcpReq.id);
