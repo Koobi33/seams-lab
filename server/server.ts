@@ -517,7 +517,8 @@ if (args.includes('--http')) {
         } catch {}
         if (!stateful) return handler.fetch(req);
         const sid = req.headers.get('mcp-session-id');
-        if (await isLegacyRequest(req, body)) {
+        // SEAMS_LEGACY_ONLY=1: every request goes to the 2025 session path, like a hand-wired 2025 server (stdio twin below).
+        if (process.env.SEAMS_LEGACY_ONLY === '1' || (await isLegacyRequest(req, body))) {
             const tag = sid ? (sessions.get(sid)?.n ?? 0) : sessionCount + 1;
             for (const m of [body].flat()) logRecv(tag, m);
             // A client MAY open the GET stream; without it the idle ping has no way to reach the client.
