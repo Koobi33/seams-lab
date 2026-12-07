@@ -108,6 +108,53 @@ const MULTI_BIN = () => noise(2048, 13);
 const PROMPTGET = process.env.SEAMS_PROMPTGET === '1';
 const PG_AUDIO = () => noise(3000, 17);
 const PG_BIN = () => noise(2048, 19);
+// toolmeta scenario (SEAMS_TOOLMETA=1): tool metadata edge cases (spec 2025-11-25 server/tools; 2026-07-28 SEP-2106
+// allows any 2020-12 keyword and any JSON value as structuredContent). inputSchema variants, names with '.', '-' and
+// 128 chars, structuredContent that breaks / matches outputSchema, and a tool with title, annotations, icons and _meta.
+const TOOLMETA = process.env.SEAMS_TOOLMETA === '1';
+const obj = (properties: Record<string, unknown>, required?: string[], more: Record<string, unknown> = {}) => ({ type: 'object', properties, ...(required && { required }), ...more });
+const WEATHER_OUT = obj({ city: { type: 'string' }, tempC: { type: 'number' } }, ['city', 'tempC']);
+const structured = (data: unknown, text = true) => ({ content: text ? [{ type: 'text', text: JSON.stringify(data) }] : [], structuredContent: data });
+const TM_LONG = `tm_${'L'.repeat(125)}`;
+const TOOLMETA_TOOLS: { name: string; description: string; inputSchema: Record<string, unknown>; outputSchema?: Record<string, unknown>; result?: unknown; [k: string]: unknown }[] = [
+    { name: 'tm_bare', description: 'inputSchema is {"type":"object"} only', inputSchema: { type: 'object' } },
+    { name: 'tm_noprops', description: 'no parameters, additionalProperties false', inputSchema: obj({}, undefined, { additionalProperties: false }) },
+    {
+        name: 'tm_refs',
+        description: 'a point given through $defs/$ref',
+        inputSchema: obj({ point: { $ref: '#/$defs/Point' } }, ['point'], { $defs: { Point: obj({ x: { type: 'number' }, y: { type: 'number' } }, ['x', 'y']) } })
+    },
+    {
+        name: 'tm_anyof',
+        description: 'target is a string or an integer; shape is a circle or a square',
+        inputSchema: obj(
+            {
+                target: { anyOf: [{ type: 'string' }, { type: 'integer' }] },
+                shape: { oneOf: [obj({ kind: { const: 'circle' }, r: { type: 'number' } }, ['kind', 'r']), obj({ kind: { const: 'square' }, side: { type: 'number' } }, ['kind', 'side'])] }
+            },
+            ['target', 'shape']
+        )
+    },
+    { name: 'tm_addprops', description: 'tags is a string map', inputSchema: obj({ tags: { type: 'object', additionalProperties: { type: 'string' } } }, ['tags'], { additionalProperties: false }) },
+    { name: 'tm_nullable', description: 'note is a string or null', inputSchema: obj({ note: { type: ['string', 'null'] } }, ['note']) },
+    { name: 'tm_enum', description: 'mode is fast or slow; count defaults to 3', inputSchema: obj({ mode: { type: 'string', enum: ['fast', 'slow'] }, count: { type: 'integer', default: 3 } }, ['mode']) },
+    { name: 'tm.dot.name', description: 'name with dots', inputSchema: obj({}) },
+    { name: 'tm-dash-name', description: 'name with dashes', inputSchema: obj({}) },
+    { name: TM_LONG, description: '128-character name', inputSchema: obj({}) },
+    { name: 'tm_badstruct', description: 'structuredContent breaks outputSchema (tempC is a string)', inputSchema: obj({}), outputSchema: WEATHER_OUT, result: structured({ city: 'Paris', tempC: 'warm' }) },
+    { name: 'tm_structonly', description: 'structuredContent only, content empty', inputSchema: obj({}), outputSchema: WEATHER_OUT, result: structured({ city: 'Oslo', tempC: -3 }, false) },
+    { name: 'tm_structdup', description: 'structuredContent plus the same JSON as text', inputSchema: obj({}), outputSchema: WEATHER_OUT, result: structured({ city: 'Lima', tempC: 19 }) },
+    { name: 'tm_structarray', description: 'array outputSchema and array structuredContent (2026-07-28)', inputSchema: obj({}), outputSchema: { type: 'array', items: { type: 'string' } }, result: structured(['red', 'green']) },
+    {
+        name: 'tm_annotated',
+        title: 'TM Top Title',
+        description: 'tool with title, annotations, icons and _meta',
+        inputSchema: obj({}),
+        annotations: { title: 'TM Annotation Title', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        icons: [{ src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', mimeType: 'image/png', sizes: ['1x1'] }],
+        _meta: { 'lab.example/flag': true }
+    }
+];
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex').slice(0, 16);
 let counter = 0;
 let extras = 0;
@@ -699,6 +746,19 @@ const buildServer = (): McpServer => {
             { type: 'resource_link', uri: 'file:///sandbox/docs/faq.md', name: 'faq.md', mimeType: 'text/markdown' }
         ]
     }));
+
+    // toolmeta scenario: raw tools/list and tools/call that replace the registered tools, so every definition and
+    // result goes out exactly as built (TOOLMETA_TOOLS above). Each call is logged with the arguments it got.
+    if (TOOLMETA) {
+        server.server.setRequestHandler('tools/list', async () => ({ tools: TOOLMETA_TOOLS.map(({ result: _r, ...t }) => t) }));
+        server.server.setRequestHandler('tools/call', async req => {
+            const { name, arguments: args } = req.params as { name: string; arguments?: Record<string, unknown> };
+            event(`toolmeta call ${name} args=${JSON.stringify(args ?? null)}`);
+            const tool = TOOLMETA_TOOLS.find(t => t.name === name);
+            if (!tool) throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32602 });
+            return tool.result ?? { content: [{ type: 'text', text: `${name} args=${JSON.stringify(args ?? null)}` }] };
+        });
+    }
 
     return server;
 };

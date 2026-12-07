@@ -174,6 +174,45 @@ def jsonable(v):
     return v
 
 
+# toolmeta: call key -> the tool object the framework hands the model (extra "tools.list").
+LISTED = {}
+
+
+def describe_tool(t):
+    """toolmeta: the tool definition as the framework holds it for the model, best effort per framework."""
+    try:
+        from langchain_core.tools import BaseTool
+
+        if isinstance(t, BaseTool):
+            from langchain_core.utils.function_calling import convert_to_openai_tool
+
+            return convert_to_openai_tool(t)
+    except ImportError:
+        pass
+    meta = getattr(t, "metadata", None)  # llamaindex ToolMetadata
+    if meta is not None and hasattr(meta, "to_openai_tool"):
+        return meta.to_openai_tool()
+    for attr in ("get_openai_tool_schema", "to_openai_tool", "_get_declaration"):
+        f = getattr(t, attr, None)
+        if callable(f):
+            return jsonable(f())
+    for attr in ("tool_spec", "params_json_schema", "parameters", "inputs", "input_schema"):
+        v = getattr(t, attr, None)
+        if v is not None:
+            return {"name": getattr(t, "name", None), "description": getattr(t, "description", None), attr: jsonable(v)}
+    return jsonable(t)
+
+
+def list_tools(tools):
+    return asyncio.sleep(0, [{"key": k, "def": describe_tool(t)} for k, t in tools.items()])
+
+
+async def raw_list(fn):
+    """toolmeta: MCP tools as the client lists them, for clients that hand the model the inputSchema as is."""
+    # crewai lists a sanitized name and keeps the server's in original_name, which its calls use.
+    return [{"key": t.name if hasattr(t, "name") else t.get("original_name") or t["name"], "def": dump(t)} for t in await fn()]
+
+
 class Subs:
     """subscribe scenario, for frameworks that take a message_handler and expose the session.
 
@@ -269,6 +308,8 @@ async def open_pydantic_ai():
         "resources.list": toolset.list_resources,
         "resources.templates": toolset.list_resource_templates,
         "resources.read": toolset.read_resource,
+        # toolmeta: the MCP tools as listed (pydantic-ai keeps inputSchema as the tool's parameters_json_schema).
+        "tools.list": lambda: raw_list(toolset.list_tools),
         # The toolset's own FastMCP client (MCPToolset.client) carries the session.
         **subs.extras(lambda: toolset.client.session),
     }
@@ -297,6 +338,7 @@ async def open_openai_agents():
         server = MCPServerStdio({"command": server_cmd[0], "args": server_cmd[1:], "env": env}, name="lab", message_handler=subs.handler, **opt("client_session_timeout_seconds"))
     await server.connect()
     tools = {t.name: t for t in await MCPUtil.get_function_tools(server, convert_schemas_to_strict=False, run_context=RunContextWrapper(None), agent=None)}
+    LISTED.update(tools)
 
     async def call(name, args):
         raw = json.dumps(args)
@@ -401,9 +443,14 @@ async def open_adk():
 
     # McpToolset reads a resource by name after looking it up in list_resources (LoadMcpResourceTool's path).
     # Prompts: only McpInstructionProvider (get by name, no list), not driven.
+    async def tools_list():
+        # The FunctionDeclaration each McpTool hands the model.
+        return [{"key": t.name, "def": describe_tool(t)} for t in await toolset.get_tools()]
+
     extras = {
         "resources.list": toolset.list_resources,
         "resources.read": lambda uri: toolset.read_resource(uri.removeprefix("lab://")),
+        "tools.list": tools_list,
     }
     return md.version("google-adk"), call, close, extras
 
@@ -424,7 +471,7 @@ async def open_crewai():
         result = await client.call_tool_result(name, args)
         return {"content": result.content, "isError": result.is_error}
 
-    return md.version("crewai"), call, client.disconnect, {"prompts.list": client.list_prompts, "prompts.get": client.get_prompt}
+    return md.version("crewai"), call, client.disconnect, {"prompts.list": client.list_prompts, "prompts.get": client.get_prompt, "tools.list": lambda: raw_list(client.list_tools)}
 
 
 async def open_llamaindex():
@@ -436,6 +483,7 @@ async def open_llamaindex():
     else:
         client = BasicMCPClient(server_cmd[0], args=server_cmd[1:], env=env, **opt("timeout"), **({"sampling_callback": sample_callback} if SAMPLING else {}))
     tools = {t.metadata.name: t for t in await McpToolSpec(client=client).to_tool_list_async()}
+    LISTED.update(tools)
 
     async def call(name, args):
         out = await tools[name].acall(**args)
@@ -479,6 +527,7 @@ async def open_smolagents():
         params = StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env)
     client = MCPClient(params, structured_output=False, **opt("adapter_kwargs", {"client_session_timeout_seconds": TIMEOUT}))
     tools = {t.name: t for t in client.get_tools()}
+    LISTED.update(tools)
 
     async def call(name, args):
         return {"text": str(await asyncio.to_thread(lambda: tools[name](**args)))}
@@ -497,6 +546,7 @@ async def open_agno():
     else:
         tools = MCPTools(command=" ".join(server_cmd), env=env, **opt("timeout_seconds"))
     await tools.connect()
+    LISTED.update(tools.functions)
 
     async def call(name, args):
         result = await tools.functions[name].entrypoint(**args)
@@ -576,7 +626,12 @@ async def open_semantic_kernel():
         messages = await fn(**(args or {}))
         return {"text": "\n".join(str(m) for m in messages), "messages": messages}
 
-    extras = {"prompts.list": lambda: asyncio.sleep(0, list(functions())), "prompts.get": get}
+    async def tools_list():
+        # The kernel functions SK builds for the model (KernelPlugin.from_object raises if any tool's schema breaks it).
+        fns = functions()
+        return [{"key": n, "def": jsonable(f.metadata)} for n, f in fns.items()]
+
+    extras = {"prompts.list": lambda: asyncio.sleep(0, list(functions())), "prompts.get": get, "tools.list": tools_list}
     if LOGGING:
         extras.update({"logging.events": lambda: asyncio.sleep(0), "logging.config": lambda: asyncio.sleep(0)})
     return md.version("semantic-kernel"), call, plugin.close, extras
@@ -591,6 +646,7 @@ async def open_haystack():
         info = StdioServerInfo(command=server_cmd[0], args=server_cmd[1:], env=env)
     toolset = await asyncio.to_thread(lambda: MCPToolset(info, eager_connect=True, **opt("invocation_timeout")))
     tools = {t.name: t for t in toolset}
+    LISTED.update(tools)
 
     async def call(name, args):
         tool = tools[name]
@@ -617,6 +673,7 @@ async def open_openhands():
         server = MCPServer(command=server_cmd[0], args=server_cmd[1:], env=env, **opt("timeout", (TIMEOUT or 0) * 1000))
     client = await asyncio.to_thread(create_mcp_tools, {"lab": server})
     tools = {t.name: t for t in client.tools}
+    LISTED.update(tools)
 
     async def call(name, args):
         obs = await asyncio.to_thread(lambda: tools[name](MCPToolAction(data=args)))
@@ -661,6 +718,8 @@ async def open_strands():
         "resources.list": lambda: asyncio.to_thread(client.list_resources_sync),
         "resources.templates": lambda: asyncio.to_thread(client.list_resource_templates_sync),
         "resources.read": lambda uri: asyncio.to_thread(client.read_resource_sync, uri),
+        # The MCPAgentTool specs the agent hands the model.
+        "tools.list": lambda: asyncio.to_thread(lambda: [{"key": t.mcp_tool.name, "def": describe_tool(t)} for t in client.list_tools_sync()]),
     }
     return md.version("strands-agents"), call, lambda: asyncio.to_thread(client.stop, None, None, None), extras
 
@@ -675,6 +734,7 @@ async def open_camel():
     client = create_mcp_client(config, **opt("timeout"))
     await client.__aenter__()
     tools = {t.get_function_name(): t for t in client.get_tools()}
+    LISTED.update(tools)
 
     async def call(name, args):
         # ChatAgent._aexecute_tool runs tool.func.async_call; the string is what the model sees.
@@ -703,6 +763,7 @@ async def open_langchain_py():
     adapter = MCPAdapter(fc or target)
     await adapter.__aenter__()
     tools = {t.name: t for t in await adapter.list_tools()}
+    LISTED.update(tools)
     graph = None
     if ELICIT and not own:
         # Interrupt path: a one-node graph (ToolNode) with a checkpointer, resumed with {"responses": {key: answer}}.
@@ -761,6 +822,7 @@ async def open_mcp_use():
     # roots: MCPClient(roots=[Root]); connector.set_roots changes them and sends roots/list_changed.
     client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}), **({"roots": mcp_roots()} if root_uris else {}), **({"sampling_callback": sample_callback} if SAMPLING else {}), **({"logging_callback": log_callback} if LOGGING else {}))
     tools = {t.name: t for t in await LangChainAdapter().create_tools(client)}
+    LISTED.update(tools)
 
     async def call(name, args):
         out = await tools[name].ainvoke(args)
@@ -806,6 +868,7 @@ async def open_agentscope():
     client = MCPClient(name="lab", is_stateful=True, mcp_config=config, **opt("execution_timeout"))
     await client.connect()
     tools = {t._tool.name: t for t in await client.list_tools()}
+    LISTED.update(tools)
 
     async def call(name, args):
         chunk = await tools[name](**args)
@@ -818,6 +881,8 @@ async def open_agentscope():
 async def main():
     version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
     extras = more[0] if more else {}
+    if LISTED and "tools.list" not in extras:
+        extras["tools.list"] = lambda: list_tools(LISTED)
     out({"ready": True, "version": version, "extras": list(extras)})
     tasks = {}
 
@@ -826,7 +891,7 @@ async def main():
             # promptget: prompts.get arg may be JSON {name, arguments}.
             params = (lambda d: [d["name"], d.get("arguments")])(json.loads(name)) if method == "prompts.get" and name and name.startswith("{") else [name] if name else []
             value = await (extras[method](*params) if method else call(name, args))
-            out({"id": req_id, "ok": jsonable(value) if method in ("resources.read", "prompts.get") else value})
+            out({"id": req_id, "ok": jsonable(value) if method in ("resources.read", "prompts.get", "tools.list") else value})
         except asyncio.CancelledError:
             out({"id": req_id, "error": "cancelled", "kind": "CancelledError"})
         except BaseException as e:  # report everything the framework raises, including ExceptionGroup

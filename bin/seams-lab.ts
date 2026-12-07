@@ -25,9 +25,19 @@ export type Client = {
 // logging.setLevel: arg is the level, through the client's own API; logging.config: a marker, the adapter passes
 // SEAMS_LOG_LEVEL to the client's own log level option at construction. complete (completion scenario): arg is JSON
 // {ref, argument, context?} as in completion/complete; the adapter maps it onto its own API.
-// prompts.get: arg is the name, or JSON {name, arguments} (promptget scenario).
+// prompts.get: arg is the name, or JSON {name, arguments} (promptget scenario). tools.list (toolmeta scenario): the tools as
+// the client holds them for the model, [{key, def}] (key: what call() takes) or the raw MCP tool list.
+// toolmeta: a JSON copy without functions or cycles.
+const plain = (v: unknown) => {
+    const seen = new WeakSet();
+    try {
+        return JSON.parse(JSON.stringify(v ?? null, (_k, x) => (typeof x === 'function' ? undefined : typeof x === 'object' && x ? (seen.has(x) ? undefined : (seen.add(x), x)) : x)));
+    } catch (e) {
+        return String(e);
+    }
+};
 const pgArg = (arg?: string): { name: string; arguments: Record<string, string> } => (arg?.startsWith('{') ? JSON.parse(arg) : { name: arg!, arguments: {} });
-export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read' | 'resources.subscribe' | 'resources.unsubscribe' | 'roots.set' | 'logging.events' | 'logging.setLevel' | 'logging.config' | 'complete';
+export type Extra = 'tools.list' | 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read' | 'resources.subscribe' | 'resources.unsubscribe' | 'roots.set' | 'logging.events' | 'logging.setLevel' | 'logging.config' | 'complete';
 export type SubEvent = { kind: 'updated' | 'list_changed' | 'log'; uri?: string; level?: string; logger?: string; data?: unknown };
 export type Result = {
     client: string;
@@ -152,7 +162,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         // The agent's own resource tools (extensionmanager list_resources/read_resource). Prompts are CLI slash commands only.
         // goose names a --with-streamable-http-extension after its URL (127.0.0.1:3333/mcp -> 127_0_0_1_3333_mcp).
         const name = target?.url ? (({ host, pathname }) => `${host}${pathname}`.replace(/[^A-Za-z0-9]+/g, '_'))(new URL(target.url)) : 'lab';
-        const extra = { 'resources.list': () => c.call('list_resources', { extension_name: name }), 'resources.read': (uri?: string) => c.call('read_resource', { uri, extension_name: name }) };
+        const extra = { 'tools.list': c.toolsList, 'resources.list': () => c.call('list_resources', { extension_name: name }), 'resources.read': (uri?: string) => c.call('read_resource', { uri, extension_name: name }) };
         return { ...c, extra, unsupported: ['cancel'] };
     },
     // LiteLLM proxy as an MCP gateway in front of the stdio server (adapters/litellm.ts). Stdio scenarios only.
@@ -206,6 +216,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 return session.connector.callTool(name, args, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }), ...(env.SEAMS_PROGRESS_RESET && { resetTimeoutOnProgress: true }) });
             },
             extra: {
+                'tools.list': async () => session.connector.tools,
                 'prompts.list': () => session.connector.listPrompts(),
                 'prompts.get': arg => (({ name, arguments: a }) => session.connector.getPrompt(name, a))(pgArg(arg)),
                 'resources.list': () => session.connector.listAllResources(),
@@ -250,6 +261,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                     ? mcp.callTool({ name, arguments: args, options: { timeout: Number(env.SEAMS_TIMEOUT_MS), signal: options?.signal } })
                     : tools[name].execute!(args, { toolCallId: name, messages: [], abortSignal: options?.signal } as never),
             extra: {
+                'tools.list': async () => Promise.all(Object.entries(tools).map(async ([key, t]: [string, any]) => ({ key, def: { ...plain(t), inputSchema: await t.inputSchema?.jsonSchema, outputSchema: await t.outputSchema?.jsonSchema } }))),
                 'prompts.list': () => mcp.experimental_listPrompts(),
                 'prompts.get': arg => mcp.experimental_getPrompt(pgArg(arg)),
                 'resources.list': () => mcp.listResources(),
@@ -306,6 +318,11 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             // No prompts API in @langchain/mcp-adapters.
             ...((subscribe || logging) && { events }),
             extra: {
+                // What a chat model's bindTools sends for each tool.
+                'tools.list': async () => {
+                    const { convertToOpenAITool } = await import('@langchain/core/utils/function_calling');
+                    return Object.entries(tools).map(([key, t]) => ({ key, def: convertToOpenAITool(t as never) }));
+                },
                 ...(logging && { 'logging.events': async () => {}, 'logging.config': async () => {}, 'logging.setLevel': (level?: string) => client.setLoggingLevel('lab', level as never) }),
                 'resources.list': () => client.listResources('lab'),
                 'resources.templates': () => client.listResourceTemplates('lab'),
@@ -334,6 +351,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                     return mcp.resources.subscribe('lab', uri!);
                 },
                 'resources.unsubscribe': uri => mcp.resources.unsubscribe('lab', uri!),
+                // Mastra wraps the MCP inputSchema as a Standard JSON Schema; input() is what reaches the model.
+                'tools.list': async () => Object.entries(tools).map(([key, t]) => ({ key, def: { ...plain(t), inputSchema: t.inputSchema?.['~standard']?.jsonSchema?.input?.({ target: 'draft-2020-12' }) } })),
                 'prompts.list': () => mcp.prompts.list(),
                 'prompts.get': arg => (({ name, arguments: args }) => mcp.prompts.get({ serverName: 'lab', name, args }))(pgArg(arg)),
                 'resources.list': () => mcp.resources.list(),
@@ -362,6 +381,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             call: (name, args, options) => tools[name](args, { abortSignal: options?.signal }),
             // Prompts and resources as Genkit registers them for generate(): looked up by name in the client's own lists.
             extra: {
+                // The tool action generate() offers the model.
+                'tools.list': async () => Object.entries(tools).map(([key, t]) => ({ key, def: { name: t.__action.name, description: t.__action.description, inputSchema: t.__action.inputJsonSchema, outputSchema: t.__action.outputJsonSchema, metadata: plain(t.__action.metadata) } })),
                 'prompts.list': async () => (await mcp.getActivePrompts(ai)).map(p => p.ref.name),
                 'prompts.get': async arg => {
                     const { name, arguments: args } = pgArg(arg);
@@ -398,7 +419,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             // What a Cline MCP tool's execute() runs (createMcpTools in @cline/core).
             call: (name, args, options) => manager.callTool({ serverName: 'lab', toolName: name, arguments: args, context: { agentId: 'seams', iteration: 0, signal: options?.signal } }) as any,
             // @cline/core has readResource by URI and no prompts or list API.
-            extra: { 'resources.read': uri => manager.readResource({ serverName: 'lab', uri: uri! }) },
+            extra: { 'tools.list': () => manager.listTools('lab'), 'resources.read': uri => manager.readResource({ serverName: 'lab', uri: uri! }) },
             close: () => manager.dispose()
         };
     },
@@ -427,6 +448,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             },
             // What the CLI registers: prompts become slash commands, resources go to the @-mention registry that read_mcp_resource uses.
             extra: {
+                // The FunctionDeclaration the CLI sends the model.
+                'tools.list': async () => Object.entries(tools).map(([key, t]) => ({ key, def: { name: t.name, displayName: t.displayName, schema: plain(t.schema) } })),
                 ...(env.SEAMS_ROOTS_DIR && { 'roots.set': async (arg?: string) => (JSON.parse(arg!) as { dir: string }[]).forEach(({ dir }) => workspace.getDirectories().includes(dir) || workspace.addDirectory(dir)) }),
                 'prompts.list': async () => (await core.discoverPrompts('lab', mcp, ctx)).map((p: any) => p.name),
                 'prompts.get': async arg => {
@@ -473,6 +496,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             call: (name, args, options) => client.callTool({ name, arguments: args }, { signal: options?.signal, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }), ...(env.SEAMS_PROGRESS_RESET && { resetTimeoutOnProgress: true, onprogress: () => {} }) }),
             // v2: list* without a cursor follows nextCursor to the end.
             extra: {
+                'tools.list': async () => (await client.listTools()).tools,
                 'prompts.list': () => client.listPrompts(),
                 'prompts.get': arg => client.getPrompt(pgArg(arg)),
                 'resources.list': () => client.listResources(),
@@ -1323,6 +1347,130 @@ async function runPromptGet(client: Client, base: Omit<Result, 'outcome' | 'dura
     return { ...base, outcome, durationMs: ms, detail: { ...detail, serverArgs: gotArgs && { ...gotArgs, big: gotArgs.big && `<${gotArgs.big.length} chars>` }, server: readServer().filter(l => l.startsWith('promptget')).map(l => l.slice(0, 300)) } };
 }
 
+// toolmeta scenario (SEAMS_TOOLMETA=1), spec 2025-11-25 server/tools and 2026-07-28 (SEP-2106: any 2020-12 keyword,
+// $ref resolution, structuredContent any JSON value). The server's tools/list carries only the tm_* tools below.
+// Client.extra['tools.list'] is the tool list as the client holds it for the model (see the adapters); without it only
+// the calls are checked. (a) inputSchema variants: the tool is listed, the schema the model gets keeps the feature, and a
+// call with arguments valid for the original schema reaches the server unchanged; (b) names with '.', '-' and 128
+// chars: listed (maybe renamed) and callable; (c) structuredContent that breaks outputSchema: validated or passed
+// through (SHOULD validate); (d) structuredContent only / with a text duplicate / an array (2026-07-28 only): what
+// the caller gets; (e) title, annotations.title, readOnlyHint: surfaced or not (informational).
+const TM_LONG = `tm_${'L'.repeat(125)}`;
+async function runToolMeta(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, capMs: number): Promise<Result> {
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    const detail: Record<string, unknown> = {};
+    let ms = 0;
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    // The client's list as [{key, def}]; a raw MCP list gives key = name.
+    let listed: { key: string; def: unknown }[] | undefined;
+    let listNote = 'no tools.list';
+    const lister = client.extra?.['tools.list'];
+    if (lister) {
+        const r = await settle(lister(), Math.min(capMs, 30_000));
+        const raw = r.state === 'resolved' ? ((r.value as { tools?: unknown[] })?.tools ?? r.value) : null;
+        if (Array.isArray(raw)) {
+            listed = raw.map((e: any) => (typeof e?.key === 'string' ? { key: e.key, def: e.def } : { key: String(e?.name ?? ''), def: e }));
+            listNote = `${listed.filter(e => /^tm/i.test(e.key)).length}/15 listed`;
+        } else listNote = r.state === 'rejected' ? `LIST FAILS: ${r.error.replace(/\s+/g, ' ').slice(0, 120)}` : r.state === 'pending' ? 'LIST HANGS' : 'list not an array';
+        detail.list = listed ? listed.filter(e => /^tm/i.test(e.key)).map(e => ({ key: e.key, def: e.def })) : r;
+    }
+    // Clients rename: a prefix, '.' to '_', a hash suffix after truncation (goose, crewai: <name>_<8 hex>).
+    const bare = (k: string) => norm(k.replace(/_[0-9a-f]{8}$/, ''));
+    const entry = (name: string) =>
+        listed?.find(e => e.key === name) ??
+        listed?.find(e => norm(e.key) === norm(name) || bare(e.key) === norm(name)) ??
+        listed?.find(e => norm(e.key).endsWith(norm(name)) || (bare(e.key).length >= 20 && norm(name).startsWith(bare(e.key))));
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const e = entry(name);
+        const mark = readServer().length;
+        const r = await settle(client.call(e?.key ?? name, args), Math.min(capMs, 30_000));
+        ms += r.durationMs;
+        const line = readServer().slice(mark).filter(l => l.startsWith(`toolmeta call ${name} `)).pop();
+        const got = line ? JSON.parse(line.slice(line.indexOf('args=') + 5)) : undefined;
+        detail[name.length > 40 ? 'tm_long' : name] = { key: e?.key, sent: args, got, ...(r.state === 'resolved' ? { ...r, value: plain(r.value) } : r) };
+        return { r, got, e };
+    };
+    const short = (s: string) => s.replace(/\s+/g, ' ').slice(0, 90);
+    const callState = ({ r, got }: Awaited<ReturnType<typeof call>>, args: Record<string, unknown>) => {
+        if (r.state === 'pending') return 'call HANGS';
+        if (r.state === 'rejected') return `call ${got === undefined ? 'REJECTED client-side' : 'fails'}: ${short(r.error)}`;
+        if (got === undefined) return `call NOT SENT (${short(flat(r.value))})`;
+        if (errorShape(r.value) !== 'success') return `call error result: ${short(flat(r.value))}`;
+        const canon = (v: unknown): string => (v && typeof v === 'object' && !Array.isArray(v) ? `{${Object.keys(v).sort().map(k => `${k}:${canon((v as Record<string, unknown>)[k])}`)}}` : JSON.stringify(v));
+        const same = canon(got) === canon(args);
+        return same ? 'call ok' : `call ARGS CHANGED ${short(JSON.stringify(got))}`;
+    };
+    // (a) one feature check per schema, on the client's definition of that tool.
+    const feature: Record<string, (s: string) => string> = {
+        tm_bare: () => 'loaded',
+        tm_noprops: () => 'loaded',
+        tm_refs: s => (s.includes('"$ref"') && !s.includes('"Point"') ? 'DANGLING $ref' : /"x"/.test(s) && /"y"/.test(s) ? (s.includes('"$ref"') ? '$ref kept' : '$ref inlined') : 'point shape LOST'),
+        tm_anyof: s => [/anyOf|oneOf|\["string","integer"\]|\["integer","string"\]/.test(s) ? '' : 'union LOST', s.includes('circle') && s.includes('square') ? '' : 'shape variants LOST'].filter(Boolean).join(', ') || 'unions kept',
+        tm_addprops: s => (/"additionalProperties":\{"type":"string"\}/.test(s) ? 'map kept' : /additionalProperties/.test(s) ? 'additionalProperties changed' : 'map LOST'),
+        tm_nullable: s => (/"null"|"nullable":true/.test(s) ? 'null kept' : 'null LOST'),
+        tm_enum: s => `${s.includes('"slow"') ? 'enum kept' : 'enum LOST'}${/"default":3/.test(s) ? ', default kept' : ', default dropped'}`
+    };
+    const ARGS: Record<string, Record<string, unknown>> = { tm_bare: {}, tm_noprops: {}, tm_refs: { point: { x: 1, y: 2 } }, tm_anyof: { target: 42, shape: { kind: 'circle', r: 1.5 } }, tm_addprops: { tags: { a: 'x', b: 'y' } }, tm_nullable: { note: null }, tm_enum: { mode: 'slow' } };
+    const schemas: string[] = [];
+    for (const [name, args] of Object.entries(ARGS)) {
+        const c = await call(name, args);
+        const def = c.e && JSON.stringify(c.e.def ?? null);
+        const schema = !listed ? '' : !c.e ? 'NOT LISTED' : feature[name](def!);
+        schemas.push(`${name.slice(3)}: ${[schema, callState(c, args)].filter(Boolean).join(', ')}`);
+    }
+    // (b)
+    const names = [];
+    for (const name of ['tm.dot.name', 'tm-dash-name', TM_LONG]) {
+        const c = await call(name);
+        const label = name === TM_LONG ? '128' : name.includes('.') ? 'dot' : 'dash';
+        const as = !listed ? '' : !c.e ? 'NOT LISTED' : c.e.key === name ? '' : `listed as ${c.e.key.length > 40 ? `<${c.e.key.length} chars>` : c.e.key}`;
+        const model = c.e && /"name":"([^"]+)"/.exec(JSON.stringify(c.e.def ?? null))?.[1];
+        const modelName = model && model !== name && model !== c.e?.key ? `model sees ${model.length > 40 ? `<${model.length} chars>` : model}` : '';
+        names.push(`${label}: ${[as, modelName, callState(c, {})].filter(Boolean).join(', ')}`);
+    }
+    // (c), (d): what the caller gets. LangChain keeps structuredContent in the ToolMessage artifact, away from the model
+    // (lc_kwargs repeats the message's fields).
+    const view = (v: unknown) => {
+        try {
+            return JSON.stringify(v, (k, x) => (k === 'artifact' || k === 'lc_kwargs' ? undefined : x instanceof Uint8Array ? '<bytes>' : x)) ?? '';
+        } catch {
+            return String(v);
+        }
+    };
+    const res = async (name: string) => {
+        const c = await call(name);
+        return { ...c, text: c.r.state === 'resolved' ? view(c.r.value) : '' };
+    };
+    const bad = await res('tm_badstruct');
+    const cText =
+        bad.r.state === 'rejected'
+            ? `validates, rejects: ${short(bad.r.error)}`
+            : bad.r.state === 'pending'
+              ? 'HANGS'
+              : errorShape(bad.r.value) !== 'success'
+                ? `validates, error result: ${short(bad.text)}`
+                : bad.text.includes('warm')
+                  ? 'passed through unvalidated'
+                  : `no data (${short(bad.text)})`;
+    const count = (t: string, w: string) => t.split(w).length - 1;
+    const only = await res('tm_structonly');
+    const dText = only.r.state !== 'resolved' ? `fails: ${short(only.r.state === 'rejected' ? only.r.error : 'HANGS')}` : only.text.includes('Oslo') ? 'data reaches caller' : `DATA LOST (${short(only.text)})`;
+    const dup = await res('tm_structdup');
+    const dupText = dup.r.state !== 'resolved' ? `fails: ${short(dup.r.state === 'rejected' ? dup.r.error : 'HANGS')}` : `Lima x${count(dup.text, 'Lima')}`;
+    // Era: a 2025 session logs "initialized ... version=", 2026-07-28 has no initialize.
+    const init = readServer().filter(l => l.startsWith('initialized ')).pop();
+    const era = init ? /version=(\S+)/.exec(init)?.[1] : readServer().some(l => l.includes('server/discover')) ? '2026-07-28' : '?';
+    const arr = await res('tm_structarray');
+    const arrText = arr.r.state === 'rejected' ? `fails${era === '2026-07-28' ? '' : ' (array is invalid before 2026-07-28)'}: ${short(arr.r.error)}` : arr.r.state === 'pending' ? 'HANGS' : arr.text.includes('green') ? 'data reaches caller' : `${era === '2026-07-28' ? 'DATA LOST' : 'error result (array is invalid before 2026-07-28)'} (${short(arr.text)})`;
+    // (e)
+    const ann = await call('tm_annotated');
+    const adef = ann.e ? JSON.stringify(ann.e.def ?? null) : '';
+    const surfaced = [adef.includes('TM Top Title') && 'title', adef.includes('TM Annotation Title') && 'annotations.title', adef.includes('readOnlyHint') && 'hints', adef.includes('data:image/png') && 'icons', adef.includes('lab.example/flag') && '_meta'].filter(Boolean);
+    const eText = `${!listed ? '' : !ann.e ? 'NOT LISTED, ' : `def keeps ${surfaced.join('+') || 'none'}, `}${callState(ann, {})}`;
+    const outcome = `era ${era}; ${listNote}; schemas: ${schemas.join('; ')}; names: ${names.join('; ')}; badstruct: ${cText}; structonly: ${dText}; structdup: ${dupText}; structarray: ${arrText}; annotated: ${eText}`;
+    return { ...base, outcome, durationMs: ms, detail: { ...detail, server: readServer().filter(l => l.startsWith('toolmeta') || l.startsWith('initialized')).map(l => l.slice(0, 300)) } };
+}
+
 async function runCompletion(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string): Promise<Result> {
     const complete = client.extra?.complete;
     if (!complete) return { ...base, outcome: 'no completion API', durationMs: 0, detail: null };
@@ -1423,16 +1571,29 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (scenario === 'resblob') Object.assign(timeoutEnv, { SEAMS_RESBLOB: '1' });
     // promptget: prompts/get edge cases (arguments, roles, image/audio, embedded resources, resource_link, -32602); not nightly.
     if (scenario === 'promptget') Object.assign(timeoutEnv, { SEAMS_PROMPTGET: '1' });
+    // toolmeta: tool metadata edge cases (inputSchema variants, names, outputSchema/structuredContent, annotations); not nightly.
+    if (scenario === 'toolmeta') Object.assign(timeoutEnv, { SEAMS_TOOLMETA: '1' });
+    const stderrFile = path.join(path.dirname(eventLog), `driver-stderr-${process.pid}-${Date.now()}.log`);
+    if (scenario === 'toolmeta') Object.assign(timeoutEnv, { SEAMS_DRIVER_STDERR: stderrFile });
     if (/^completion/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_COMPLETE: '1', ...(scenario !== 'completion' && { SEAMS_LEGACY_ONLY: '1' }) });
     if (rootsDirs.length) Object.assign(timeoutEnv, { SEAMS_ROOTS: scenario === 'rootsnone' ? 'none' : 'on', ...(scenario !== 'rootsnone' && { SEAMS_ROOTS_DIR: rootsDirs[0], SEAMS_ROOTS_URI: pathToFileURL(rootsDirs[0]).href }), ...(scenario !== 'roots' && { SEAMS_LEGACY_ONLY: '1' }) });
     // srvcancel (2025 era forced) / srvcancel26: both handlers on; slow handlers mark their end in the event log
     // (process.env for in-process adapters, the env for drivers); drivers keep stderr in a file.
-    const stderrFile = path.join(path.dirname(eventLog), `driver-stderr-${process.pid}-${Date.now()}.log`);
     if (/^srvcancel/.test(scenario)) {
         Object.assign(timeoutEnv, { SEAMS_ELICIT: '1', SEAMS_SAMPLING: '1', SEAMS_HANDLER_LOG: eventLog, SEAMS_DRIVER_STDERR: stderrFile, ...(scenario === 'srvcancel' && { SEAMS_LEGACY_ONLY: '1' }) });
         process.env.SEAMS_HANDLER_LOG = eventLog;
     }
-    const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
+    const made = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined).catch((e: Error) => {
+        if (scenario !== 'toolmeta') throw e;
+        return e;
+    });
+    // toolmeta: a client that cannot load the tool list at all is the result, with the driver's last error line.
+    if (made instanceof Error) {
+        const err = existsSync(stderrFile) ? readFileSync(stderrFile, 'utf8').trim().split('\n') : [];
+        const last = err.filter(l => /^\w*(Error|Exception)\b|^\w+Error:/.test(l)).pop() ?? made.message;
+        return { client: clientName, clientVersion: 'unknown', scenario, transport: targetUrl ? 'http' : 'stdio', outcome: `CONNECT FAILS: ${last.slice(0, 200)}`, durationMs: 0, detail: { error: made.message, stderr: err.slice(-30) } } as Result;
+    }
+    const client = made;
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
     try {
         if (client.unsupported?.includes(scenario)) return { ...base, outcome: 'unsupported', durationMs: 0, detail: null };
@@ -1800,6 +1961,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
         if (/^completion/.test(scenario)) return await runCompletion(client, base, eventLog);
         if (scenario === 'resblob') return await runResBlob(client, base, eventLog, capMs);
         if (scenario === 'promptget') return await runPromptGet(client, base, eventLog, capMs);
+        if (scenario === 'toolmeta') return await runToolMeta(client, base, eventLog, capMs);
         if (/^srvcancel/.test(scenario)) return await runSrvCancel(client, base, eventLog, stderrFile);
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));

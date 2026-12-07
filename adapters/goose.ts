@@ -16,6 +16,8 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
     let waiting: ServerResponse | null = null;
     let waitingStream = false;
     let toolNames: string[] = [];
+    // toolmeta: the tool definitions goose sends the model.
+    let modelTools: { function?: { name?: string } }[] = [];
     // goose prefixes tools with the extension name ("lab" for stdio, derived from the URL for HTTP).
     const wireName = (name: string) => toolNames.find(t => t.endsWith(`__${name}`)) ?? `lab__${name}`;
     let closing = false;
@@ -60,7 +62,7 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
         }
         const json = JSON.parse(body || '{}') as { stream?: boolean; tools?: { function?: { name?: string } }[]; messages?: { role: string; tool_call_id?: string; content?: unknown }[] };
         // Side requests without tools (session title and the like) get a plain answer right away.
-        if (json.tools?.length) toolNames = json.tools.map(t => t.function?.name ?? '');
+        if (json.tools?.length) (modelTools = json.tools), (toolNames = json.tools.map(t => t.function?.name ?? ''));
         if (!json.tools?.length) return reply(res, json.stream === true, { role: 'assistant', content: 'seams-lab' });
         for (const m of json.messages ?? []) {
             if (m.role !== 'tool' || !m.tool_call_id || !inFlight.has(m.tool_call_id)) continue;
@@ -126,6 +128,11 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
                 // Let calls made in the same tick go out together, like a model's parallel tool calls.
                 setImmediate(flush);
             }),
+        // toolmeta: key is the name after goose's "<extension>__" prefix (what call() takes).
+        toolsList: async () => {
+            for (let i = 0; i < 60 && !modelTools.length; i++) await new Promise(r => setTimeout(r, 500));
+            return modelTools.map(t => ({ key: (t.function?.name ?? '').split('__').slice(1).join('__'), def: t }));
+        },
         close: async () => {
             closing = true;
             flush();

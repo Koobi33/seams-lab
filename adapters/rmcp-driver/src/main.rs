@@ -165,7 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let timeout = std::env::var("SEAMS_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()).map(std::time::Duration::from_millis);
     // maxtimeout scenario: reset the timeout on progress (opt-in; max_total_timeout left at its default, none).
     let reset_on_progress = std::env::var("SEAMS_PROGRESS_RESET").is_ok();
-    out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set", "logging.events", "logging.setLevel", "complete"]})).await;
+    out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["tools.list", "prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set", "logging.events", "logging.setLevel", "complete"]})).await;
 
     let mut tasks: HashMap<u64, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -250,6 +250,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Ok(p) => client.complete(p).await.map(|v| json!(v)),
                             Err(e) => Ok(json!({"parse_error": e.to_string()})),
                         },
+                        "tools.list" => client.list_all_tools().await.map(|v| json!(v)),
                         "prompts.list" => client.list_all_prompts().await.map(|v| json!(v)),
                         // arg is the name, or JSON {name, arguments} (promptget scenario).
                         "prompts.get" => match if arg.starts_with('{') { serde_json::from_str::<GetPromptRequestParams>(&arg) } else { Ok(GetPromptRequestParams::new(arg)) } {

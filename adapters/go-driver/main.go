@@ -182,7 +182,7 @@ func main() {
 	if ms, err := strconv.Atoi(os.Getenv("SEAMS_TIMEOUT_MS")); err == nil {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
-	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set", "logging.events", "logging.setLevel", "complete"}})
+	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"tools.list", "prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set", "logging.events", "logging.setLevel", "complete"}})
 
 	var mu sync.Mutex
 	cancels := map[int]context.CancelFunc{}
@@ -270,6 +270,8 @@ func all[T any](seq iter.Seq2[T, error]) ([]T, error) {
 
 func extra(ctx context.Context, s *mcp.ClientSession, method, arg string) (any, error) {
 	switch method {
+	case "tools.list":
+		return all(s.Tools(ctx, nil))
 	case "prompts.list":
 		return all(s.Prompts(ctx, nil))
 	case "prompts.get":

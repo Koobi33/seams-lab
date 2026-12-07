@@ -71,6 +71,7 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
                 const p = JSON.parse(arg!);
                 return client.complete(p.ref.type === 'ref/prompt' ? { ...p, ref: { ...p.ref, name: `lab-${p.ref.name}` } } : p);
             },
+            'tools.list': async () => (await client.listTools()).tools.map(t => ({ key: t.name.replace(/^lab-/, ''), def: t })),
             'prompts.list': () => client.listPrompts(),
             'prompts.get': (arg?: string) => (({ name, arguments: args }) => client.getPrompt({ name: `lab-${name}`, arguments: args }))(arg?.startsWith('{') ? JSON.parse(arg) : { name: arg, arguments: {} }),
             'resources.list': () => client.listResources(),

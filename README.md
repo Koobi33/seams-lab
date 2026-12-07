@@ -127,6 +127,9 @@ SEAMS_TARGET_URL=http://127.0.0.1:3333/mcp SEAMS_EVENT_LOG=/tmp/ev.log npm run s
 # -32602 and -32002) needs SEAMS_RESBLOB=1 on the server; goose needs SEAMS_GOOSE_BUILTIN=extensionmanager for read_resource.
 # promptget (prompts/get: arguments with unicode, "" and 64 KB, missing required argument and unknown name as -32602, user/assistant
 # order, image + audio, embedded text + blob, resource_link) needs SEAMS_PROMPTGET=1 on the server.
+# toolmeta (tools/list edge cases: inputSchema {"type":"object"}, $defs/$ref, anyOf/oneOf, additionalProperties map, ["string","null"],
+# enum + default; names with '.', '-' and 128 chars; structuredContent that breaks outputSchema, only, duplicated as text, an array;
+# title/annotations/icons/_meta) needs SEAMS_TOOLMETA=1 on the server; adapters expose the model-facing list as extra tools.list.
 
 # Hung tool across clients (MCP TS SDK v2, LangChain)
 npx tsx probes/cmp-hang.ts v2           # or: lc
