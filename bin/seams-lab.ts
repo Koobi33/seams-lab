@@ -128,7 +128,7 @@ async function driverClient(command: string, args: string[], env: Record<string,
         close: async () => {
             send({ op: 'close' });
             await new Promise(res => {
-                const t = setTimeout(() => (proc.kill('SIGKILL'), res(null)), 8000);
+                const t = setTimeout(() => (proc.kill('SIGKILL'), res(null)), 15_000);
                 proc.once('exit', () => (clearTimeout(t), res(null)));
             });
         }
@@ -680,6 +680,113 @@ async function runHttpTransport(clientName: string, make: (env: Record<string, s
     } finally {
         await new Promise(r => (server.once('exit', r), process.kill(-server.pid!, 'SIGKILL'))).catch(() => {});
     }
+}
+
+// Scenario "stdiotransport" (not nightly): stdio rules (basic/transports, lifecycle shutdown; 2025-11-25) against the
+// hand-written server/stdio_server.mjs, one client and one server per case. Most cases are client robustness against a
+// server that breaks the rules: only a hang, a crash, a lost valid message or a server left running is a finding.
+// a: non-JSON lines on stdout (server MUST NOT) -> valid messages still processed; b: CRLF line endings; c: a 2 MiB
+// single-line answer, then echo; d: 10 MB of stderr during a call (server MAY log there) -> no deadlock; e: server
+// closes stdout and keeps running -> the pending call fails, no hang; f: server ignores stdin EOF -> client closes stdin,
+// waits, SIGTERM, SIGKILL (SHOULD), measured from close(); f2: also ignores SIGTERM; g: server exits with code 3
+// mid-call -> the pending call fails promptly. Every case: is each server process gone 12 s after close()?
+type SEvent = { t: number; pid: number; recv?: string; note?: string; mb?: number; ms?: number };
+async function runStdioTransport(clientName: string, make: (env: Record<string, string>, target?: Target) => Promise<Client>, capMs: number): Promise<Result> {
+    const { execFileSync } = await import('node:child_process');
+    const dir = mkdtempSync(path.join(tmpdir(), 'seams-'));
+    const base = { client: clientName, clientVersion: 'unknown', scenario: 'stdiotransport', transport: 'stdio' as const };
+    const t0 = Date.now();
+    const cap = Math.min(capMs, 15_000);
+    const saved = { ...SERVER };
+    const steps: Record<string, [string, Record<string, unknown>][]> = {
+        a: [['echo', { text: 'one' }], ['echo', { text: 'two' }]],
+        b: [['echo', { text: 'one' }], ['echo', { text: 'two' }]],
+        c: [['big', {}], ['echo', { text: 'after' }]],
+        d: [['flood', {}], ['echo', { text: 'after' }]],
+        e: [['closeout', {}]],
+        f: [['echo', { text: 'one' }]],
+        f2: [['echo', { text: 'one' }]],
+        g: [['die', {}]]
+    };
+    const alive = (pid: number) => {
+        try {
+            return process.kill(pid, 0);
+        } catch {
+            return false;
+        }
+    };
+    const ps = (pid: number) => {
+        try {
+            return execFileSync('ps', ['-o', 'ppid=,stat=', '-p', String(pid)]).toString().trim();
+        } catch {
+            return '';
+        }
+    };
+    type Run = { connect?: Settled; calls: Record<string, Settled>; close?: Settled; closeAt?: number; gone: Record<number, number | string>; ev: SEvent[] };
+    const runs: Record<string, Run> = {};
+    try {
+        for (const [c, calls] of Object.entries(steps)) {
+            const log = path.join(dir, `${c}.log`);
+            const events = (): SEvent[] => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
+            Object.assign(SERVER, { command: process.execPath, args: [path.join(ROOT, 'server/stdio_server.mjs'), c, log] });
+            const r: Run = (runs[c] = { calls: {}, gone: {}, ev: [] });
+            const connecting = make({});
+            r.connect = await settle(connecting, 30_000);
+            if (r.connect.state === 'resolved') {
+                const client = r.connect.value as Client;
+                base.clientVersion = client.version;
+                for (const [i, [tool, args]] of calls.entries()) r.calls[`${i}:${tool}`] = await settle(client.call(tool, args), cap);
+                r.closeAt = Date.now();
+                const closing = settle(client.close(), 20_000);
+                // Watch every server process of this case until it is gone, 12 s at most, while close() runs.
+                const pids = [...new Set(events().filter(e => e.note === 'start').map(e => e.pid))];
+                while (pids.some(p => r.gone[p] === undefined) && Date.now() - r.closeAt < 12_000) {
+                    for (const p of pids) if (r.gone[p] === undefined && !alive(p)) r.gone[p] = Date.now() - r.closeAt;
+                    await new Promise(res => setTimeout(res, 50));
+                }
+                for (const p of pids)
+                    if (r.gone[p] === undefined) {
+                        const [ppid, stat] = ps(p).split(/\s+/);
+                        r.gone[p] = stat?.startsWith('Z') ? 'zombie' : `running (ppid ${ppid === '1' ? '1, orphan' : ppid})`;
+                    }
+                r.close = await closing;
+            } else if (r.connect.state === 'pending') connecting.then(cl => cl.close(), () => {});
+            r.ev = events();
+            for (const e of r.ev) if (e.note === 'start' && alive(e.pid)) try { process.kill(e.pid, 'SIGKILL'); } catch {}
+        }
+    } finally {
+        Object.assign(SERVER, saved);
+    }
+    const res: Record<string, string> = {};
+    const ok = (s: Settled | undefined, re: RegExp) => s?.state === 'resolved' && re.test(JSON.stringify(s.value));
+    const call = (s: Settled | undefined, re: RegExp) => (!s ? '-' : ok(s, re) ? 'ok' : s.state === 'pending' ? `HANGS (${cap} ms)` : s.state === 'rejected' ? `rejected: ${s.error.slice(0, 100)}` : `wrong: ${JSON.stringify(s.value ?? null).slice(0, 80)}`);
+    for (const [c, r] of Object.entries(runs)) {
+        const cs = Object.values(r.calls);
+        if (r.connect?.state !== 'resolved') res[c] = r.connect?.state === 'pending' ? 'CONNECT HANGS' : `connect fails: ${r.connect?.state === 'rejected' ? r.connect.error.slice(0, 100) : '?'}`;
+        else if (c === 'a' || c === 'b') res[c] = `one ${call(cs[0], /echo:one/)}, two ${call(cs[1], /echo:two/)}`;
+        else if (c === 'c') {
+            const len = cs[0]?.state === 'resolved' ? (/(x+)END-OF-BIG/.exec(JSON.stringify(cs[0].value))?.[1].length ?? -10) + 10 : 0;
+            res[c] = `${cs[0]?.state === 'resolved' ? (len === 2 * 1024 * 1024 ? `2 MiB in ${cs[0].durationMs} ms` : /larger \(2097152 characters\)/.test(JSON.stringify(cs[0].value)) ? `2 MiB stored in a file for the model (${cs[0].durationMs} ms)` : `TRUNCATED (${len} chars)`) : call(cs[0], /END-OF-BIG/)}; next ${call(cs[1], /echo:after/)}`;
+        } else if (c === 'd') {
+            const mb = Math.max(0, ...r.ev.filter(e => e.note === 'flood').map(e => e.mb!));
+            res[c] = `${ok(cs[0], /flood: done/) ? `ok in ${cs[0].durationMs} ms` : `${call(cs[0], /flood: done/)} (server wrote ${mb} MB of stderr)`}; next ${call(cs[1], /echo:after/)}`;
+        } else if (c === 'e' || c === 'g') {
+            const s = cs[0];
+            const err = s?.state === 'rejected' ? s.error : s?.state === 'resolved' && errorShape(s.value) !== 'success' ? `${errorShape(s.value)}: ${JSON.stringify(s.value)}` : undefined;
+            res[c] = err ? `fails in ${s!.durationMs} ms: ${err.slice(0, 100)}` : call(s, /$^/);
+        }
+        else {
+            // f, f2: what the server saw after close(), from its own log, and when it was gone.
+            const at = (note: string) => r.ev.find(e => e.note === note && e.t >= r.closeAt!);
+            const rel = (e?: SEvent) => (e ? `+${e.t - r.closeAt!} ms` : 'never');
+            const gone = Object.values(r.gone);
+            res[c] = `${call(cs[0], /echo:one/) === 'ok' ? '' : `call ${call(cs[0], /echo:one/)}; `}stdin closed ${rel(at('stdin eof'))}, SIGTERM ${rel(at('SIGTERM'))}${at('SIGINT') ? `, SIGINT ${rel(at('SIGINT'))}` : ''}, gone ${gone.map(g => (typeof g === 'number' ? `+${g} ms` : g.toUpperCase())).join(', ') || '?'}; close() ${r.close ? (r.close.state === 'pending' ? 'HANGS' : `${r.close.durationMs} ms`) : '-'}`;
+        }
+        const left = Object.values(r.gone).filter(g => typeof g === 'string');
+        if (left.length && c !== 'f' && c !== 'f2') res[c] += `; server ${left.join(', ').toUpperCase()} after close`;
+    }
+    const outcome = Object.entries(res).map(([k, v]) => `${k}: ${v}`).join('; ');
+    return { ...base, outcome, durationMs: Date.now() - t0, detail: { runs: Object.fromEntries(Object.entries(runs).map(([c, r]) => [c, { ...r, connect: r.connect && { ...r.connect, value: undefined }, calls: Object.fromEntries(Object.entries(r.calls).map(([k, s]) => [k, s.state === 'resolved' ? { ...s, value: JSON.stringify(s.value ?? null).slice(0, 300) } : s])), ev: r.ev.filter(e => e.note !== 'flood').slice(0, 40) }])) } };
 }
 
 // Scenario "oldserver": run with SEAMS_SERVER_CMD='["python3","server/old_server.py"]' and OLD_PROTOCOL
@@ -1657,6 +1764,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (scenario === 'session') return runSession(clientName, make, capMs);
     if (scenario === 'oldserver') return runOldServer(clientName, make, capMs);
     if (scenario === 'httptransport') return runHttpTransport(clientName, make, capMs);
+    if (scenario === 'stdiotransport') return runStdioTransport(clientName, make, capMs);
     // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.
     const targetUrl = process.env.SEAMS_TARGET_URL;
     // That server writes its events where its own SEAMS_EVENT_LOG points; pass the same path here (emptied per run).

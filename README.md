@@ -134,6 +134,10 @@ SEAMS_TARGET_URL=http://127.0.0.1:3333/mcp SEAMS_EVENT_LOG=/tmp/ev.log npm run s
 # 405 on GET, 202 for notifications and responses, response stream closed or cut after an event id (resume with GET +
 # Last-Event-ID, retry respected, or a clean failure), application/json answers, MCP-Protocol-Version and the other header MUSTs
 npm run seams-lab -- run --client mcp-sdk --scenario httptransport
+# stdiotransport (stdio rules and shutdown, 2025-11-25) starts its own hand-written server/stdio_server.mjs, one per case:
+# non-JSON lines on stdout, CRLF, a 2 MiB line, 10 MB of stderr during a call, stdout closed while the server runs on,
+# a server that ignores stdin EOF (and SIGTERM): stdin close, SIGTERM, SIGKILL timed from close(), exit 3 mid-call
+npm run seams-lab -- run --client mcp-sdk --scenario stdiotransport
 
 # Hung tool across clients (MCP TS SDK v2, LangChain)
 npx tsx probes/cmp-hang.ts v2           # or: lc

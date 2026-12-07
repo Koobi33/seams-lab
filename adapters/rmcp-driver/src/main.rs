@@ -278,5 +278,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => break,
         }
     }
+    // Close the way an rmcp caller should (RunningService docs: call close() or cancel() before dropping): cancel()
+    // closes the child's stdin, waits, then SIGTERM and kill. Dropping instead leaves the kill to a task that a
+    // runtime shutting down never runs.
+    for (_, t) in tasks.drain() {
+        t.abort();
+    }
+    let mut client = client;
+    for _ in 0..50 {
+        match Arc::try_unwrap(client) {
+            Ok(c) => {
+                let _ = c.cancel().await;
+                break;
+            }
+            Err(c) => {
+                client = c;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
     Ok(())
 }

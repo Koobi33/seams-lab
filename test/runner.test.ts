@@ -97,6 +97,12 @@ test('httptransport: the raw MCP TS SDK client resumes dropped streams and sends
     assert.match(r.outcome, /b: works after \d+ GET->405; c: ok .*d: end: resumed via GET Last-Event-ID after \d+ ms; cut: resumed .*e: ok; f: ok on \d+ \(2025-11-25\); other MUSTs: ok$/);
 });
 
+test('stdiotransport: the raw MCP TS SDK client survives a misbehaving stdio server, but hangs when stdout closes', async () => {
+    const r = await runScenario('mcp-sdk', 'stdiotransport', 20_000);
+    assert.equal(r.transport, 'stdio');
+    assert.match(r.outcome, /^a: one ok, two ok; b: one ok, two ok; c: 2 MiB in \d+ ms; next ok; d: ok in \d+ ms; next ok; e: HANGS \(15000 ms\); f: stdin closed \+\d+ ms, SIGTERM \+2\d{3} ms, gone \+2\d{3} ms; .*f2: stdin closed \+\d+ ms, SIGTERM \+2\d{3} ms, gone \+4\d{3} ms; .*g: fails in \d+ ms: Connection closed$/);
+});
+
 test('sameOutcome ignores timing jitter but not real changes', () => {
     assert.ok(sameOutcome('40 MB in 6534 ms', '40 MB in 6331 ms'));
     assert.ok(!sameOutcome('40 MB in 6534 ms', '40 MB in 12000 ms'));
