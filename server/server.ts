@@ -5,7 +5,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
-import { acceptedContent, createMcpHandler, inputRequired, isLegacyRequest, McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import { acceptedContent, createMcpHandler, inputRequired, isLegacyRequest, McpServer, ResourceTemplate, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 
@@ -59,13 +59,21 @@ let lateTool: unknown;
 // subscribe scenario (SEAMS_SUBSCRIBE=1): lab://counter with resources.subscribe. Module-level so the HTTP server's
 // per-request instances share it; `notifier` is the HTTP handler's subscriptions/listen bus (2026-07-28 over HTTP).
 const SUBSCRIBE = process.env.SEAMS_SUBSCRIBE === '1';
+// logging scenario: SEAMS_NO_LOGGING=1 serves without the logging capability (loggingnone). completion scenario:
+// SEAMS_COMPLETE=1 adds the completions capability, one prompt and one resource template to complete.
+const LOGGING = process.env.SEAMS_NO_LOGGING !== '1';
+const COMPLETE = process.env.SEAMS_COMPLETE === '1';
+const LOG_LEVELS = ['debug', 'info', 'notice', 'warning', 'error', 'critical', 'alert', 'emergency'] as const;
+// completion/complete answers per argument (see the handler below). The prefix filters; item=over returns 150 values.
+const COMPLETIONS: Record<string, string[]> = { language: ['python', 'pypy', 'pyspark', 'rust', 'ruby'], name: ['readme.md', 'report.csv', 'notes.txt'] };
+const FRAMEWORKS: Record<string, string[]> = { python: ['django', 'fastapi', 'flask'], rust: ['axum', 'actix'] };
 let counter = 0;
 let extras = 0;
 let notifier: { resourceUpdated(uri: string): void; resourcesChanged(): void } | undefined;
 const buildServer = (): McpServer => {
     const server = new McpServer(
         { name: 'seams-lab', version: '0.1.0' },
-        { capabilities: { tools: {}, logging: {}, ...(SUBSCRIBE && { resources: { subscribe: true, listChanged: true } }) } }
+        { capabilities: { tools: {}, ...(LOGGING && { logging: {} }), ...(SUBSCRIBE && { resources: { subscribe: true, listChanged: true } }), ...(COMPLETE && { completions: {}, prompts: {}, resources: {} }) } }
     );
     const lowLevel = server.server as unknown as { setNotificationHandler: Function; _oncancel(n: unknown): Promise<void> };
     lowLevel.setNotificationHandler('notifications/cancelled', (n: { params: { requestId?: unknown } }) =>
@@ -210,6 +218,58 @@ const buildServer = (): McpServer => {
             }
         }
     );
+
+    // logging scenario. 2025-11-25 server/utilities/logging: logging/setLevel sets the minimum level for the session;
+    // 2026-07-28 drops setLevel: a request opts in with io.modelcontextprotocol/logLevel in _meta, and without it the
+    // server MUST NOT send notifications/message for that request. ctx.mcpReq.log applies both rules; the tool reports
+    // the threshold it saw and the levels it sent, so the runner can tell "not sent" from "lost in the client".
+    // case "levels": one message per level, logger seams.<tag>, structured data; "huge": one ~1 MB error message.
+    server.registerTool(
+        'log_case',
+        { description: 'Emit log messages at every level during this call and report what was sent', inputSchema: z.object({ case: z.string(), tag: z.string() }) },
+        async ({ case: c, tag }, ctx) => {
+            const modern = server.server.getNegotiatedProtocolVersion() === '2026-07-28';
+            const env = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+            const threshold = (modern ? env?.['io.modelcontextprotocol/logLevel'] : (server.server as unknown as { _loggingLevels: Map<unknown, string> })._loggingLevels.get(undefined)) as string | undefined;
+            const passes = (level: string) => LOGGING && !(modern && threshold === undefined) && (threshold === undefined || LOG_LEVELS.indexOf(level as never) >= LOG_LEVELS.indexOf(threshold as never));
+            const levels = c === 'huge' ? ['error' as const] : LOG_LEVELS;
+            const sent: string[] = [];
+            for (const [seq, level] of levels.entries()) {
+                const deep = Array.from({ length: 40 }).reduce<Record<string, unknown>>(acc => ({ d: acc }), { leaf: tag });
+                const data = c === 'huge' ? { tag, blob: 'x'.repeat(1_000_000), deep, list: Array.from({ length: 2000 }, (_, i) => i) } : { seq, level, tag, nested: { k: [1, { x: 'y' }], unicode: 'žluť 日本', none: null } };
+                await ctx.mcpReq.log(level, data, `seams.${tag}`);
+                if (passes(level)) sent.push(level);
+            }
+            const era = modern ? '2026-07-28' : 'legacy';
+            event(`log_case ${c} ${tag} era=${era} logging=${LOGGING} threshold=${threshold ?? 'none'} sent=${sent.join(',') || 'none'}`);
+            return text(`log era=${era} threshold=${threshold ?? 'none'} sent=${sent.join(',') || 'none'}`);
+        }
+    );
+
+    // completion scenario. 2025-11-25 server/utilities/completion (unchanged in 2026-07-28 but for resultType): a raw
+    // completion/complete handler, so every request is logged as the client sent it (ref, argument, context).
+    if (COMPLETE) {
+        server.registerPrompt(
+            'seams_prompt',
+            { description: 'Prompt with completable arguments', argsSchema: z.object({ language: z.string(), framework: z.string().optional(), item: z.string().optional() }) },
+            ({ language }) => ({ messages: [{ role: 'user', content: { type: 'text', text: `language ${language}` } }] })
+        );
+        server.registerResource('seams_files', new ResourceTemplate('lab://files/{name}', { list: undefined }), { mimeType: 'text/plain' }, uri => ({ contents: [{ uri: uri.href, text: 'file' }] }));
+        server.server.setRequestHandler('completion/complete', async req => {
+            const { ref, argument, context } = req.params as { ref: { type: string; name?: string; uri?: string }; argument: { name: string; value: string }; context?: { arguments?: Record<string, string> } };
+            event(`complete ref=${ref.type}:${ref.name ?? ref.uri} arg=${argument.name}=${JSON.stringify(argument.value)} context=${JSON.stringify(context ?? null)}`);
+            const known = (ref.type === 'ref/prompt' && ref.name === 'seams_prompt') || (ref.type === 'ref/resource' && ref.uri === 'lab://files/{name}');
+            if (!known) throw Object.assign(new Error(`unknown ref ${ref.name ?? ref.uri}`), { code: -32602 });
+            if (argument.name === 'item') {
+                // 250 matches, 100 per response (spec maximum) with total and hasMore; "over" breaks the maximum on purpose.
+                const n = argument.value === 'over' ? 150 : 100;
+                return { completion: { values: Array.from({ length: n }, (_, i) => `item-${String(i).padStart(3, '0')}`), total: 250, hasMore: true } };
+            }
+            const pool = argument.name === 'framework' ? (FRAMEWORKS[context?.arguments?.language ?? ''] ?? ['no-context']) : (COMPLETIONS[argument.name] ?? []);
+            const values = pool.filter(v => v.startsWith(argument.value) || v === 'no-context');
+            return { completion: { values, total: values.length, hasMore: false } };
+        });
+    }
 
     // list_changed scenario: add_tool registers late_tool; the SDK then sends notifications/tools/list_changed.
     server.registerTool('add_tool', { description: 'Register a new tool named late_tool', inputSchema: z.object({}) }, async () => {
@@ -470,6 +530,9 @@ const logRecv = (tag: number, m: unknown) => {
     else if (msg.method === 'tools/call') event(`recv pid=${tag} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
     // subscribe scenario: what the client does about resources, on the wire.
     else if (/^(resources\/|subscriptions\/listen$)/.test(msg.method ?? '')) event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)} ${JSON.stringify({ ...msg.params, _meta: undefined }).slice(0, 160)}`);
+    // logging / completion scenarios: what the client asks for.
+    else if (msg.method === 'logging/setLevel') event(`recv pid=${tag} logging/setLevel id=${JSON.stringify(msg.id)} level=${(msg.params as { level?: string })?.level}`);
+    else if (msg.method === 'completion/complete') event(`recv pid=${tag} completion/complete id=${JSON.stringify(msg.id)}`);
     // roots scenario: the client's notifications/roots/list_changed.
     else if (msg.method === 'notifications/roots/list_changed') event(`recv pid=${tag} roots/list_changed`);
     else if (msg.method === 'notifications/cancelled') event(`recv pid=${tag} cancelled requestId=${JSON.stringify(msg.params?.requestId)} reason=${JSON.stringify(msg.params?.reason ?? null)}`);

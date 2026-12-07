@@ -103,6 +103,16 @@ func samplingHandler() func(context.Context, *mcp.CreateMessageWithToolsRequest)
 	}
 }
 
+// logging scenario (SEAMS_LOGGING=1): server log messages go to the runner as {"event": {"kind": "log", ...}} lines.
+func logHandler() func(context.Context, *mcp.LoggingMessageRequest) {
+	if os.Getenv("SEAMS_LOGGING") == "" {
+		return nil
+	}
+	return func(_ context.Context, req *mcp.LoggingMessageRequest) {
+		out(map[string]any{"event": map[string]any{"kind": "log", "level": req.Params.Level, "logger": req.Params.Logger, "data": req.Params.Data}})
+	}
+}
+
 func main() {
 	ctx := context.Background()
 	var transport mcp.Transport
@@ -133,6 +143,7 @@ func main() {
 		},
 		ElicitationHandler:            elicitHandler(),
 		CreateMessageWithToolsHandler: samplingHandler(),
+		LoggingMessageHandler:         logHandler(),
 	})
 	if uri := os.Getenv("SEAMS_ROOTS_URI"); uri != "" {
 		client.AddRoots(&mcp.Root{URI: uri, Name: "proj a"})
@@ -155,7 +166,7 @@ func main() {
 	if ms, err := strconv.Atoi(os.Getenv("SEAMS_TIMEOUT_MS")); err == nil {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
-	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set"}})
+	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set", "logging.events", "logging.setLevel", "complete"}})
 
 	var mu sync.Mutex
 	cancels := map[int]context.CancelFunc{}
@@ -257,6 +268,14 @@ func extra(ctx context.Context, s *mcp.ClientSession, method, arg string) (any, 
 		return struct{}{}, s.Subscribe(ctx, &mcp.SubscribeParams{URI: arg})
 	case "resources.unsubscribe":
 		return struct{}{}, s.Unsubscribe(ctx, &mcp.UnsubscribeParams{URI: arg})
+	case "logging.setLevel":
+		return struct{}{}, s.SetLoggingLevel(ctx, &mcp.SetLoggingLevelParams{Level: mcp.LoggingLevel(arg)})
+	case "complete":
+		var p mcp.CompleteParams
+		if err := json.Unmarshal([]byte(arg), &p); err != nil {
+			return nil, err
+		}
+		return s.Complete(ctx, &p)
 	}
 	return nil, fmt.Errorf("unknown extra %q", method)
 }

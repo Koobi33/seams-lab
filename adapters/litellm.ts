@@ -49,6 +49,9 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
     const elicit = env.SEAMS_ELICIT === '1';
     const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, elicit ? { capabilities: { elicitation: { form: {} } }, ...(!env.SEAMS_LEGACY_ONLY && { versionNegotiation: { mode: 'auto' as const } }) } : undefined);
     if (elicit && elicitAnswer) client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
+    // logging / completion: the downstream client's own handler and requests, so the gateway's relay is under test.
+    const events: { kind: 'log'; level?: string; logger?: string; data?: unknown }[] = [];
+    client.setNotificationHandler('notifications/message', n => void events.push({ kind: 'log', ...n.params }));
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/`), { requestInit: { headers: { 'x-litellm-api-key': `Bearer ${KEY}` } } }));
     return {
         version,
@@ -59,7 +62,15 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
                 ...(process.env.SEAMS_LITELLM_PROGRESS === '1' && { onprogress: (p: unknown) => console.error('[progress]', JSON.stringify(p)), resetTimeoutOnProgress: true })
             }),
         // The gateway's MCP endpoint, read with the TS SDK v2 client (follows nextCursor itself); names get the "lab-" prefix.
+        events,
         extra: {
+            'logging.events': async () => {},
+            'logging.setLevel': (level?: string) => client.setLoggingLevel(level as never),
+            // Prompt names carry the gateway's "lab-" prefix, as prompts/list shows them.
+            complete: (arg?: string) => {
+                const p = JSON.parse(arg!);
+                return client.complete(p.ref.type === 'ref/prompt' ? { ...p, ref: { ...p.ref, name: `lab-${p.ref.name}` } } : p);
+            },
             'prompts.list': () => client.listPrompts(),
             'prompts.get': (name?: string) => client.getPrompt({ name: `lab-${name}` }),
             'resources.list': () => client.listResources(),

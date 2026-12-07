@@ -21,8 +21,12 @@ export type Client = {
     events?: SubEvent[];
 };
 // roots.set (roots scenario): arg is JSON [{dir, uri, name}], the client's whole new root list.
-export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read' | 'resources.subscribe' | 'resources.unsubscribe' | 'roots.set';
-export type SubEvent = { kind: 'updated' | 'list_changed'; uri?: string };
+// logging.events (logging scenario): a marker, the adapter forwards server log messages to `events` as kind "log";
+// logging.setLevel: arg is the level, through the client's own API; logging.config: a marker, the adapter passes
+// SEAMS_LOG_LEVEL to the client's own log level option at construction. complete (completion scenario): arg is JSON
+// {ref, argument, context?} as in completion/complete; the adapter maps it onto its own API.
+export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read' | 'resources.subscribe' | 'resources.unsubscribe' | 'roots.set' | 'logging.events' | 'logging.setLevel' | 'logging.config' | 'complete';
+export type SubEvent = { kind: 'updated' | 'list_changed' | 'log'; uri?: string; level?: string; logger?: string; data?: unknown };
 export type Result = {
     client: string;
     clientVersion: string;
@@ -97,7 +101,7 @@ async function driverClient(command: string, args: string[], env: Record<string,
         });
     return {
         version,
-        ...(extras.includes('resources.subscribe') && { events }),
+        ...((extras.includes('resources.subscribe') || extras.includes('logging.events')) && { events }),
         // Driver ops for the client's prompts/resources API: {"op": "extra", "method": "prompts.get", "arg": "..."}.
         extra: Object.fromEntries(extras.map(method => [method, (arg?: string) => request({ op: 'extra', method, arg })])),
         call: (name, callArgs, options) =>
@@ -206,6 +210,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 'resources.read': uri => session.connector.readResource(uri!),
                 'resources.subscribe': uri => session.subscribeToResource(uri!),
                 'resources.unsubscribe': uri => session.unsubscribeFromResource(uri!),
+                complete: arg => session.complete(JSON.parse(arg!)),
                 'roots.set': arg => session.setRoots((JSON.parse(arg!) as { uri: string; name: string }[]).map(({ uri, name }) => ({ uri, name })))
             },
             events,
@@ -262,7 +267,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             onResourcesUpdated: (r: { uri: string }) => void events.push({ kind: 'updated', uri: r.uri }),
             onResourcesListChanged: () => void events.push({ kind: 'list_changed' })
         };
-        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }), ...subscribe, ...(process.env.SEAMS_ELICIT_LC === 'legacy' && { mode: 'legacy', onElicitation: (req: never) => elicitAnswer(req) as never }) } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        // logging: onMessage (per connection); setLoggingLevel is legacy-only, logLevel config is the 2026-07-28 opt-in.
+        const logging = env.SEAMS_LOGGING && { onMessage: (m: { level: string; logger?: string; data?: unknown }) => void events.push({ kind: 'log', ...m }), ...(env.SEAMS_LOG_LEVEL && { logLevel: env.SEAMS_LOG_LEVEL }) };
+        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }), ...subscribe, ...logging, ...(process.env.SEAMS_ELICIT_LC === 'legacy' && { mode: 'legacy', onElicitation: (req: never) => elicitAnswer(req) as never }) } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries((await client.getTools()).map(t => [t.name.replace(/^lab__?/, ''), t]));
         // elicit2 on the default (auto/modern) config: elicitation is a LangGraph interrupt, answered by resuming the
         // graph with createMCPElicitationResume. SEAMS_ELICIT_LC=legacy uses mode "legacy" + onElicitation instead.
@@ -294,8 +301,9 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             call: (name, args, options) =>
                 graphCall ? graphCall(name, args, options?.signal) : tools[name].invoke({ type: 'tool_call', id: `tc-${name}`, name: tools[name].name, args }, { signal: options?.signal } as never),
             // No prompts API in @langchain/mcp-adapters.
-            ...(subscribe && { events }),
+            ...((subscribe || logging) && { events }),
             extra: {
+                ...(logging && { 'logging.events': async () => {}, 'logging.config': async () => {}, 'logging.setLevel': (level?: string) => client.setLoggingLevel('lab', level as never) }),
                 'resources.list': () => client.listResources('lab'),
                 'resources.templates': () => client.listResourceTemplates('lab'),
                 'resources.read': uri => client.readResource('lab', uri!),
@@ -306,14 +314,17 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     },
     mastra: async (env, target) => {
         const { MCPClient } = await import('@mastra/mcp');
-        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }), ...(env.SEAMS_ELICIT && { inputRequests: ({ params }: { params: never }) => elicitAnswer(params) }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
-        const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
+        // logging: the server entry's logger (server messages carry "[MCP SERVER LOG]"); serverLogLevel is the
+        // per-request opt-in level (default info). Mastra has no setLevel and no completion API.
         const mastraEvents: SubEvent[] = [];
+        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }), ...(env.SEAMS_ELICIT && { inputRequests: ({ params }: { params: never }) => elicitAnswer(params) }), ...(env.SEAMS_LOGGING && { logger: (m: { message: string; level: string; details?: { logger?: string; data?: unknown } }) => /\[MCP SERVER LOG\]/.test(m.message) && void mastraEvents.push({ kind: 'log', level: m.level, logger: m.details?.logger, data: m.details?.data }) }), ...(env.SEAMS_LOG_LEVEL && { serverLogLevel: env.SEAMS_LOG_LEVEL }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
         return {
             version: versionOf('@mastra/mcp'),
             call: (name, args, options) => tools[name].execute(args, { abortSignal: options?.signal }),
             events: mastraEvents,
             extra: {
+                ...(env.SEAMS_LOGGING && { 'logging.events': async () => {}, 'logging.config': async () => {} }),
                 'resources.subscribe': async uri => {
                     await mcp.resources.onUpdated('lab', (p: { uri: string }) => void mastraEvents.push({ kind: 'updated', uri: p.uri }));
                     await mcp.resources.onListChanged('lab', () => void mastraEvents.push({ kind: 'list_changed' }));
@@ -432,7 +443,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         // roots: capabilities.roots + a roots/list handler (serves the 2026-07-28 embedded request too), sendRootsListChanged.
         let roots = env.SEAMS_ROOTS_DIR ? rootsOf([env.SEAMS_ROOTS_DIR]) : undefined;
         // sampling: capabilities.sampling (with tools) + a sampling/createMessage handler (serves the 2026-07-28 embedded request too).
-        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT || env.SEAMS_ROOTS || env.SEAMS_SAMPLING ? { capabilities: { ...(env.SEAMS_ELICIT && { elicitation: { form: {} } }), ...(roots && { roots: { listChanged: true } }), ...(env.SEAMS_SAMPLING && { sampling: { tools: {} } }) }, versionNegotiation: { mode: 'auto' } } : undefined);
+        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT || env.SEAMS_ROOTS || env.SEAMS_SAMPLING || env.SEAMS_LOGGING || env.SEAMS_COMPLETE ? { capabilities: { ...(env.SEAMS_ELICIT && { elicitation: { form: {} } }), ...(roots && { roots: { listChanged: true } }), ...(env.SEAMS_SAMPLING && { sampling: { tools: {} } }) }, versionNegotiation: { mode: 'auto' } } : undefined);
         if (env.SEAMS_SAMPLING) client.setRequestHandler('sampling/createMessage', req => sampleAnswer(req.params as never) as never);
         // elicit2: one handler serves both eras (2026-07-28 inputRequired is fulfilled through it and retried).
         if (env.SEAMS_ELICIT) client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
@@ -445,6 +456,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const events: SubEvent[] = [];
         client.setNotificationHandler('notifications/resources/updated', n => void events.push({ kind: 'updated', uri: n.params.uri }));
         client.setNotificationHandler('notifications/resources/list_changed', () => void events.push({ kind: 'list_changed' }));
+        // logging: a notifications/message handler; setLoggingLevel. completion: client.complete.
+        client.setNotificationHandler('notifications/message', n => void events.push({ kind: 'log', ...n.params }));
         let listen: { close(): Promise<void> } | undefined;
         const modern = () => client.getProtocolEra() === 'modern';
         return {
@@ -460,7 +473,10 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 'resources.read': uri => client.readResource({ uri: uri! }),
                 'resources.subscribe': async uri => (modern() ? (listen = await client.listen({ resourceSubscriptions: [uri!], resourcesListChanged: true })) : client.subscribeResource({ uri: uri! })),
                 'resources.unsubscribe': async uri => (modern() ? listen?.close() : client.unsubscribeResource({ uri: uri! })),
-                ...(roots && { 'roots.set': async (arg?: string) => ((roots = JSON.parse(arg!)), client.sendRootsListChanged()) })
+                ...(roots && { 'roots.set': async (arg?: string) => ((roots = JSON.parse(arg!)), client.sendRootsListChanged()) }),
+                'logging.events': async () => {},
+                'logging.setLevel': level => client.setLoggingLevel(level as never),
+                complete: arg => client.complete(JSON.parse(arg!))
             },
             close: () => client.close()
         };
@@ -826,6 +842,166 @@ async function runSampling(client: Client, base: Omit<Result, 'outcome' | 'durat
     return { ...base, outcome, durationMs: Date.now() - t0, detail: { first, params, thrown, image, tools, server: readServer().filter(l => /sample_case|response id/.test(l)) } };
 }
 
+// logging scenario. Spec 2025-11-25 server/utilities/logging: a server that sends notifications/message MUST declare
+// `logging`; the client MAY send logging/setLevel; messages carry level (RFC 5424), optional logger, any JSON data.
+// Lifecycle: both sides only use negotiated capabilities, so no setLevel to a server without `logging` (-32601 if it
+// is sent anyway). 2026-07-28 (logging deprecated, SEP-2577): no setLevel; a request opts in with
+// io.modelcontextprotocol/logLevel in _meta and the server MUST NOT log for a request without it.
+// Cases: (a) one message per level during a call: which reach the client's callback, level/logger/data intact;
+// (d) a ~1 MB structured message; (b) level warning through the client's API (runtime setLevel, or the adapter's
+// config option via SEAMS_LOG_LEVEL on a second client): what the server got, and only warning+ arrive;
+// (c) loggingnone: a server without the capability: does the client send setLevel anyway, and survive -32601.
+const LEVELS = ['debug', 'info', 'notice', 'warning', 'error', 'critical', 'alert', 'emergency'];
+async function runLogging(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, serverLogs: boolean, remake: (env: Record<string, string>) => Promise<Client>): Promise<Result> {
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    const wait = (ms: number) => new Promise(res => setTimeout(res, ms));
+    const canon = (v: unknown): string => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v));
+    const ask = async (c: string, tag: string, cl = client) => {
+        const r = await settle(cl.call('log_case', { case: c, tag }), 30_000);
+        await wait(700);
+        const t = (r.state === 'resolved' ? JSON.stringify(r.value) : r.state === 'rejected' ? r.error : '').replace(/\\+"/g, '"');
+        const era = /log era=(\S+)/.exec(t)?.[1];
+        const threshold = /threshold=(\S+)/.exec(t)?.[1];
+        const sentText = /sent=([\w,]+)/.exec(t)?.[1];
+        const sent = sentText && sentText !== 'none' ? sentText.split(',') : [];
+        const ok = r.state === 'resolved' && !!era;
+        return { r, era, threshold, sent, ok, label: r.state === 'pending' ? 'call hangs' : ok ? 'ok' : `call: ${describe(r)} ${t.slice(0, 100)}` };
+    };
+    const logsOf = (cl: Client, tag: string) => (cl.events ?? []).filter(e => e.kind === 'log' && (e.data as { tag?: string } | undefined)?.tag === tag);
+    // (a): what reached the callback against what the server sent, and whether each message kept its fields.
+    const judge = (a: Awaited<ReturnType<typeof ask>>, cl: Client, tag: string) => {
+        if (!a.ok) return a.label;
+        const got = logsOf(cl, tag);
+        if (!a.sent.length) return `server sent none (threshold ${a.threshold})${got.length ? `, yet ${got.length} arrived` : ''}`;
+        const levels = got.map(e => e.level);
+        const missing = a.sent.filter(l => !levels.includes(l));
+        const extra = levels.filter(l => !a.sent.includes(l!));
+        const bad = got.flatMap(e => {
+            const d = e.data as { level?: string; seq?: number };
+            return [e.level !== d?.level && `level ${e.level} for ${d?.level}`, e.logger !== `seams.${tag}` && `logger ${JSON.stringify(e.logger)}`, canon(e.data) !== canon({ seq: d?.seq, level: d?.level, tag, nested: { k: [1, { x: 'y' }], unicode: 'žluť 日本', none: null } }) && `data ${canon(e.data).slice(0, 80)}`].filter(Boolean) as string[];
+        });
+        const parts = [`${got.length}/${a.sent.length} reach callback`, missing.length && `missing ${missing.join(',')}`, extra.length && `unexpected ${extra.join(',')}`, bad.length && [...new Set(bad)].slice(0, 3).join(', ')].filter(Boolean);
+        return parts.join(', ');
+    };
+    const t0 = Date.now();
+    const cases: Record<string, string> = {};
+    const ex = client.extra ?? {};
+    const hasEvents = !!ex['logging.events'];
+    const hasSet = !!ex['logging.setLevel'];
+    const setLevelLines = () => readServer().filter(l => /logging\/setLevel/.test(l));
+    const a = await ask('levels', 'a');
+    const era = a.era ?? 'unknown';
+    const auto = setLevelLines();
+    const parts = [`era ${era}`];
+    if (!hasEvents && !hasSet) parts.push('no logging API');
+    if (auto.length) parts.push(`setLevel sent on its own (${auto.map(l => /level=(\S+)/.exec(l)?.[1]).join(',')})`);
+    const detail: Record<string, unknown> = { a };
+    if (!serverLogs) {
+        // (c) The server has no logging capability.
+        let api = 'no setLevel API';
+        const mark = readServer().length;
+        if (hasSet) {
+            const s = await settle(ex['logging.setLevel']!('warning'), 15_000);
+            const onWire = readServer().slice(mark).some(l => /logging\/setLevel/.test(l));
+            api = `API ${s.state === 'pending' ? 'hangs' : s.state === 'rejected' ? `rejects (${s.error.replace(/\s+/g, ' ').slice(0, 70)})` : 'resolves'}, ${onWire ? 'sent to server' : 'not sent'}`;
+            detail.set = s;
+        } else if (ex['logging.config']) {
+            const c2 = await settle(remake({ SEAMS_LOG_LEVEL: 'warning' }), 30_000);
+            if (c2.state === 'resolved') {
+                const cl = c2.value as Client;
+                const w = await settle(cl.call('weather', { city: 'Oslo' }), 15_000);
+                const onWire = readServer().slice(mark).some(l => /logging\/setLevel/.test(l));
+                api = `config level: ${onWire ? 'setLevel sent to server' : 'not sent'}, client ${w.state === 'resolved' && errorShape(w.value) === 'success' ? 'works' : describe(w)}`;
+                await settle(cl.close(), 15_000);
+            } else api = `config level: client fails to start (${c2.state === 'rejected' ? c2.error.slice(0, 80) : 'hangs'})`;
+        }
+        const after = await settle(client.call('weather', { city: 'Oslo' }), 15_000);
+        parts.push(`no-capability server: ${api}; after: ${after.state === 'resolved' && errorShape(after.value) === 'success' ? 'healthy' : describe(after)}`);
+        return { ...base, outcome: parts.join('; '), durationMs: Date.now() - t0, detail: { ...detail, after, server: readServer().filter(l => /log_case|logging\/|initialized/.test(l)) } };
+    }
+    if (!hasEvents && !hasSet) return { ...base, outcome: parts.join('; '), durationMs: Date.now() - t0, detail: { ...detail, server: readServer().filter(l => /log_case|logging\//.test(l)) } };
+    cases.levels = hasEvents ? judge(a, client, 'a') : `no callback (server sent ${a.sent.join(',') || 'none'})`;
+    // (d) one big structured message.
+    const d = await ask('huge', 'd');
+    const big = logsOf(client, 'd')[0]?.data as { blob?: string; list?: unknown[]; deep?: unknown } | undefined;
+    const depth = (v: unknown): number => (v && typeof v === 'object' && 'd' in v ? 1 + depth((v as { d: unknown }).d) : 0);
+    cases.huge = !d.ok ? d.label : !hasEvents ? 'call ok' : !d.sent.length ? 'server sent none' : !big ? 'call ok, message lost' : big.blob?.length === 1_000_000 && big.list?.length === 2000 && depth(big.deep) === 40 ? 'ok' : `changed (blob ${big.blob?.length}, list ${big.list?.length}, depth ${depth(big.deep)})`;
+    // (b) warning through the client's API.
+    const mark = readServer().length;
+    let cl = client;
+    let how = '';
+    const viaConfig = async () => {
+        const c2 = await settle(remake({ SEAMS_LOG_LEVEL: 'warning' }), 30_000);
+        if (c2.state === 'resolved') return ((cl = c2.value as Client), 'config option');
+        return `config option: client fails (${c2.state === 'rejected' ? c2.error.slice(0, 80) : 'hangs'})`;
+    };
+    if (hasSet) {
+        const s = await settle(ex['logging.setLevel']!('warning'), 15_000);
+        how = s.state === 'resolved' ? 'setLevel' : `setLevel ${s.state === 'pending' ? 'hangs' : `rejects (${s.error.replace(/\s+/g, ' ').slice(0, 80)})`}`;
+        // A client whose setLevel is legacy-only may take the level as a config option on 2026-07-28.
+        if (s.state !== 'resolved' && ex['logging.config']) how += `, then ${await viaConfig()}`;
+        detail.set = s;
+    } else how = ex['logging.config'] ? await viaConfig() : 'no level API';
+    const b = await ask('levels', 'b', cl);
+    {
+        const wire = readServer().slice(mark).filter(l => /logging\/setLevel/.test(l)).map(l => /level=(\S+)/.exec(l)?.[1]);
+        const want = LEVELS.slice(LEVELS.indexOf('warning'));
+        const serverSide = b.era === '2026-07-28' ? `_meta logLevel ${b.threshold}` : wire.length ? `setLevel ${wire.join(',')} on the wire` : `no setLevel on the wire (threshold ${b.threshold})`;
+        const filtered = !b.sent.length ? 'server sent none' : b.sent.join(',') === want.join(',') ? 'server sent warning+' : `server sent ${b.sent.join(',')}`;
+        cases.setLevel = `${how}: ${serverSide}; ${filtered}; ${hasEvents ? judge(b, cl, 'b') : 'no callback'}`;
+        detail.b = b;
+    }
+    if (cl !== client) await settle(cl.close(), 15_000);
+    const outcome = parts.concat(Object.entries(cases).map(([k, v]) => `${k}: ${v}`)).join('; ');
+    return { ...base, outcome, durationMs: Date.now() - t0, detail: { ...detail, d: { ...d, got: big ? { blob: big.blob?.length, list: big.list?.length } : null }, server: readServer().filter(l => /log_case|logging\/|initialized/.test(l)) } };
+}
+
+// completion scenario. Spec 2025-11-25 server/utilities/completion (same in 2026-07-28): completion/complete with a
+// ref/prompt or ref/resource ref, the argument being typed and context.arguments with ones already chosen; the
+// result has at most 100 values, optional total and hasMore. Cases: (e) prompt argument and resource template
+// argument; (f) 100 of 250 (total, hasMore reach the caller) and a server that breaks the maximum with 150;
+// (g) a dependent argument with context.arguments.
+async function runCompletion(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string): Promise<Result> {
+    const complete = client.extra?.complete;
+    if (!complete) return { ...base, outcome: 'no completion API', durationMs: 0, detail: null };
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    const find = (v: unknown): { values?: unknown[]; total?: number; hasMore?: boolean } | undefined => {
+        if (!v || typeof v !== 'object') return undefined;
+        if (Array.isArray((v as { values?: unknown }).values)) return v as never;
+        for (const x of Object.values(v)) {
+            const f = find(x);
+            if (f) return f;
+        }
+        return undefined;
+    };
+    const prompt = { type: 'ref/prompt', name: 'seams_prompt' };
+    const ask = async (ref: object, name: string, value: string, context?: Record<string, string>) => {
+        const mark = readServer().length;
+        const r = await settle(complete(JSON.stringify({ ref, argument: { name, value }, ...(context && { context: { arguments: context } }) })), 15_000);
+        const got = r.state === 'resolved' ? find(r.value) : undefined;
+        const server = readServer().slice(mark).find(l => l.startsWith('complete '));
+        const label = r.state === 'pending' ? 'hangs' : r.state === 'rejected' ? `rejects (${r.error.replace(/\s+/g, ' ').slice(0, 80)})` : !got ? `no values (${JSON.stringify(r.value).slice(0, 80)})` : '';
+        return { r, got, server, label };
+    };
+    const t0 = Date.now();
+    const cases: Record<string, string> = {};
+    const same = (a: unknown[] | undefined, b: string[]) => JSON.stringify(a) === JSON.stringify(b);
+    const e1 = await ask(prompt, 'language', 'py');
+    cases.prompt = e1.label || (same(e1.got!.values, ['python', 'pypy', 'pyspark']) ? 'ok' : `values ${JSON.stringify(e1.got!.values).slice(0, 80)}`);
+    const e2 = await ask({ type: 'ref/resource', uri: 'lab://files/{name}' }, 'name', 're');
+    cases.template = e2.label || (same(e2.got!.values, ['readme.md', 'report.csv']) ? 'ok' : `values ${JSON.stringify(e2.got!.values).slice(0, 80)}`);
+    const f1 = await ask(prompt, 'item', '');
+    cases.page = f1.label || [`${f1.got!.values!.length} values`, f1.got!.total === 250 ? 'total ok' : `total ${f1.got!.total}`, f1.got!.hasMore === true ? 'hasMore ok' : `hasMore ${f1.got!.hasMore}`].join(', ');
+    const f2 = await ask(prompt, 'item', 'over');
+    cases.over100 = f2.label || `${f2.got!.values!.length} values pass through`;
+    const g = await ask(prompt, 'framework', 'f', { language: 'python' });
+    const ctxSent = /context=(\{.*\})$/.exec(g.server ?? '')?.[1];
+    cases.context = g.label || (same(g.got!.values, ['fastapi', 'flask']) ? 'ok' : ctxSent === 'null' || !ctxSent ? `context not sent (${JSON.stringify(g.got!.values)})` : `values ${JSON.stringify(g.got!.values).slice(0, 80)} (server got context ${ctxSent})`);
+    const era = readServer().some(l => /^initialized /.test(l)) ? 'legacy' : readServer().some(l => /server\/discover/.test(l)) ? '2026-07-28' : 'unknown';
+    const outcome = [`era ${era}`, ...Object.entries(cases).map(([k, v]) => `${k}: ${v}`)].join('; ');
+    return { ...base, outcome, durationMs: Date.now() - t0, detail: { e1, e2, f1: { ...f1, r: undefined, n: f1.got?.values?.length, total: f1.got?.total, hasMore: f1.got?.hasMore }, f2: { ...f2, r: undefined, n: f2.got?.values?.length }, g, server: readServer().filter(l => /complete/.test(l)) } };
+}
+
 // Child processes of this runner (whole tree), to kill what a cell left behind.
 const descendants = async () => {
     const { execFileSync } = await import('node:child_process');
@@ -876,6 +1052,10 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     // sampling / samplinglegacy (2025 era forced): adapters with a sampling API register sampleAnswer (SEAMS_SAMPLING=1).
     // samplingnone: no handler, 2025 era (-32601 is a JSON-RPC answer; 2026-07-28 has no server-to-client requests).
     if (/^sampling/.test(scenario)) Object.assign(timeoutEnv, { ...(scenario !== 'samplingnone' && { SEAMS_SAMPLING: '1' }), ...(scenario !== 'sampling' && { SEAMS_LEGACY_ONLY: '1' }) });
+    // logging / logginglegacy (2025 era forced) / loggingnone (2025 era, server without the logging capability):
+    // adapters with a log callback forward messages to events (SEAMS_LOGGING=1). completion / completionlegacy.
+    if (/^logging/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_LOGGING: '1', ...(scenario !== 'logging' && { SEAMS_LEGACY_ONLY: '1' }), ...(scenario === 'loggingnone' && { SEAMS_NO_LOGGING: '1' }) });
+    if (/^completion/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_COMPLETE: '1', ...(scenario !== 'completion' && { SEAMS_LEGACY_ONLY: '1' }) });
     if (rootsDirs.length) Object.assign(timeoutEnv, { SEAMS_ROOTS: scenario === 'rootsnone' ? 'none' : 'on', ...(scenario !== 'rootsnone' && { SEAMS_ROOTS_DIR: rootsDirs[0], SEAMS_ROOTS_URI: pathToFileURL(rootsDirs[0]).href }), ...(scenario !== 'roots' && { SEAMS_LEGACY_ONLY: '1' }) });
     const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
@@ -1240,6 +1420,8 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
         if (scenario === 'elicit2' || scenario === 'elicit2legacy') return await runElicit2(client, base, eventLog, capMs);
         if (rootsDirs.length) return await runRoots(client, base, eventLog, rootsDirs, scenario !== 'rootsnone');
         if (/^sampling/.test(scenario)) return await runSampling(client, base, eventLog, scenario !== 'samplingnone');
+        if (/^logging/.test(scenario)) return await runLogging(client, base, eventLog, scenario !== 'loggingnone', env => make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv, ...env }, targetUrl ? { url: targetUrl } : undefined));
+        if (/^completion/.test(scenario)) return await runCompletion(client, base, eventLog);
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));
             const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');

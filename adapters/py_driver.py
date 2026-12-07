@@ -124,6 +124,27 @@ def out(obj):
     sys.stdout.flush()
 
 
+# logging scenario: SEAMS_LOGGING=1 wires the framework's log callback; SEAMS_LOG_LEVEL is its log level option.
+LOGGING = os.environ.get("SEAMS_LOGGING") == "1"
+LOG_LEVEL = os.environ.get("SEAMS_LOG_LEVEL")
+
+
+async def log_callback(params):
+    """The MCP SDK's LoggingFnT (FastMCP's log_handler gets the same LoggingMessageNotificationParams)."""
+    out({"event": {"kind": "log", "level": str(getattr(params.level, "value", params.level)), "logger": params.logger, "data": params.data}})
+
+
+def complete_args(arg):
+    """completion scenario: the runner's {ref, argument, context} as (ref model, argument, context_arguments)."""
+    p = json.loads(arg)
+    ref_type = "PromptReference" if p["ref"]["type"] == "ref/prompt" else "ResourceTemplateReference"
+    return mcp_type(ref_type).model_validate(p["ref"]), p["argument"], (p.get("context") or {}).get("arguments")
+
+
+def dump(v):
+    return v.model_dump(mode="json", by_alias=True, exclude_none=True) if hasattr(v, "model_dump") else v
+
+
 class Subs:
     """subscribe scenario, for frameworks that take a message_handler and expose the session.
 
@@ -195,6 +216,11 @@ async def open_pydantic_ai():
             return ModelResponse(parts=[TextPart(sample_echo({k: v for k, v in seen.items() if v is not None}))])
 
         roots_kw["sampling_model"] = FunctionModel(fake_model, model_name="seams-fake-model")
+    # logging: log_handler (FastMCP-shaped) and log_level (logging/setLevel after initialize, legacy sessions only).
+    if LOGGING:
+        roots_kw["log_handler"] = log_callback
+        if LOG_LEVEL:
+            roots_kw["log_level"] = LOG_LEVEL
     if isinstance(server_cmd, dict):
         toolset = MCPToolset(server_cmd["url"], message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}), **roots_kw)
     else:
@@ -215,6 +241,14 @@ async def open_pydantic_ai():
     }
     if root_uris:
         extras["roots.set"] = lambda arg: (set_root_uris(arg), toolset.client.send_roots_list_changed())[1]
+    if LOGGING:
+        extras.update({"logging.events": lambda: asyncio.sleep(0), "logging.config": lambda: asyncio.sleep(0)})
+
+    # completion: MCPToolset has none of its own; its FastMCP client (MCPToolset.client) has complete().
+    async def complete(arg):
+        return dump(await toolset.client.complete(*complete_args(arg)))
+
+    extras["complete"] = complete
     return md.version("pydantic-ai-slim"), call, lambda: toolset.__aexit__(None, None, None), extras
 
 
@@ -466,10 +500,23 @@ async def open_semantic_kernel():
         kernel = Kernel()
         kernel.add_service(FakeChat(ai_model_id="seams-fake-model", service_id="default"))
         sk_kw = {"kernel": kernel, "sampling_auto_approve": True}
+    # logging: the documented hook is overriding logging_callback in a subclass; SK sends logging/setLevel at connect
+    # whenever its module logger has a level (SEAMS_LOG_LEVEL sets it).
+    stdio_cls, http_cls = MCPStdioPlugin, MCPStreamableHttpPlugin
+    if LOGGING:
+        import logging as pylogging
+
+        class Logged:
+            async def logging_callback(self, params):
+                await log_callback(params)
+
+        stdio_cls, http_cls = type("LabStdio", (Logged, MCPStdioPlugin), {}), type("LabHttp", (Logged, MCPStreamableHttpPlugin), {})
+        if LOG_LEVEL:
+            pylogging.getLogger("semantic_kernel.connectors.mcp").setLevel({"warning": pylogging.WARNING, "error": pylogging.ERROR}.get(LOG_LEVEL, pylogging.INFO))
     if isinstance(server_cmd, dict):
-        plugin = MCPStreamableHttpPlugin(name="lab", url=server_cmd["url"], **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
+        plugin = http_cls(name="lab", url=server_cmd["url"], **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
     else:
-        plugin = MCPStdioPlugin(name="lab", command=server_cmd[0], args=server_cmd[1:], env=env, **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
+        plugin = stdio_cls(name="lab", command=server_cmd[0], args=server_cmd[1:], env=env, **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
     await plugin.connect()
 
     async def call(name, args):
@@ -488,6 +535,8 @@ async def open_semantic_kernel():
         return {"text": "\n".join(str(m) for m in await getattr(plugin, name)())}
 
     extras = {"prompts.list": lambda: asyncio.sleep(0, list(functions())), "prompts.get": get}
+    if LOGGING:
+        extras.update({"logging.events": lambda: asyncio.sleep(0), "logging.config": lambda: asyncio.sleep(0)})
     return md.version("semantic-kernel"), call, plugin.close, extras
 
 
@@ -607,7 +656,8 @@ async def open_langchain_py():
     own = ELICIT and os.environ.get("SEAMS_ELICIT_LC") == "legacy"
     # roots: a FastMCP Client with roots= (a RootsHandler), which MCPAdapter accepts in place of a target.
     # sampling: a FastMCP Client with sampling_handler (langchain.mcp has no sampling option of its own).
-    fc = Client(target, **opt("timeout"), **({"elicitation_handler": elicit_fastmcp} if own else {}), **({"roots": lambda ctx: list(root_uris)} if root_uris else {}), **({"sampling_handler": sample_fastmcp} if SAMPLING else {})) if TIMEOUT or own or root_uris or SAMPLING else None
+    # logging: a FastMCP Client with log_handler; its set_logging_level and complete() through adapter.client.
+    fc = Client(target, **opt("timeout"), **({"elicitation_handler": elicit_fastmcp} if own else {}), **({"roots": lambda ctx: list(root_uris)} if root_uris else {}), **({"sampling_handler": sample_fastmcp} if SAMPLING else {}), **({"log_handler": log_callback} if LOGGING else {})) if TIMEOUT or own or root_uris or SAMPLING or LOGGING else None
     adapter = MCPAdapter(fc or target)
     await adapter.__aenter__()
     tools = {t.name: t for t in await adapter.list_tools()}
@@ -648,6 +698,13 @@ async def open_langchain_py():
 
     # MCPAdapter clones the client it is given; adapter.client is the connected one.
     extras = {"roots.set": lambda arg: (set_root_uris(arg), adapter.client.send_roots_list_changed())[1]} if root_uris else {}
+    if LOGGING:
+        extras.update({"logging.events": lambda: asyncio.sleep(0), "logging.setLevel": lambda level: adapter.client.set_logging_level(level)})
+
+    async def complete(arg):
+        return dump(await adapter.client.complete(*complete_args(arg)))
+
+    extras["complete"] = complete
     return md.version("langchain"), call, lambda: adapter.__aexit__(None, None, None), extras
 
 
@@ -660,7 +717,7 @@ async def open_mcp_use():
     lab = {"url": server_cmd["url"]} if isinstance(server_cmd, dict) else {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
     subs = Subs()
     # roots: MCPClient(roots=[Root]); connector.set_roots changes them and sends roots/list_changed.
-    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}), **({"roots": mcp_roots()} if root_uris else {}), **({"sampling_callback": sample_callback} if SAMPLING else {}))
+    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}), **({"roots": mcp_roots()} if root_uris else {}), **({"sampling_callback": sample_callback} if SAMPLING else {}), **({"logging_callback": log_callback} if LOGGING else {}))
     tools = {t.name: t for t in await LangChainAdapter().create_tools(client)}
 
     async def call(name, args):
@@ -690,6 +747,8 @@ async def open_mcp_use():
     }
     if root_uris:
         extras["roots.set"] = lambda arg: (set_root_uris(arg), client.get_session("lab").connector.set_roots(mcp_roots()))[1]
+    if LOGGING:
+        extras["logging.events"] = lambda: asyncio.sleep(0)
     return md.version("mcp-use"), call, client.close_all_sessions, extras
 
 

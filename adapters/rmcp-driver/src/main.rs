@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rmcp::{
     ClientHandler, RoleClient, ServiceExt,
     model::{
-        CallToolRequest, CallToolRequestParams, ClientConfig, CreateMessageRequestParams, CreateMessageResult, ListRootsResult, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam,
+        CallToolRequest, CallToolRequestParams, ClientConfig, CreateMessageRequestParams, CreateMessageResult, ListRootsResult, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam, LoggingMessageNotificationParam, SetLevelRequestParams, CompleteRequestParams,
         ServerNotification, ServerResult, SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
     },
     service::{ClientLifecycleMode, ClientServiceExt, NotificationContext, PeerRequestOptions, RequestContext},
@@ -109,6 +109,13 @@ impl ClientHandler for Lab {
     async fn on_resource_list_changed(&self, _: NotificationContext<RoleClient>) {
         out(&self.0, json!({"event": {"kind": "list_changed"}})).await;
     }
+    // logging scenario: server log messages as {"event": {"kind": "log", ...}} lines.
+    #[allow(deprecated)]
+    async fn on_logging_message(&self, params: LoggingMessageNotificationParam, _: NotificationContext<RoleClient>) {
+        let mut ev = serde_json::to_value(&params).unwrap_or_default();
+        ev["kind"] = json!("log");
+        out(&self.0, json!({"event": ev})).await;
+    }
 }
 
 #[tokio::main]
@@ -120,7 +127,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let roots = std::env::var("SEAMS_ROOTS_URI").ok().map(|uri| Arc::new(Mutex::new(vec![json!({"uri": uri, "name": "proj a"})])));
     let lab = Lab(stdout.clone(), std::env::var("SEAMS_ELICIT").is_ok(), roots.clone(), std::env::var("SEAMS_SAMPLING").is_ok());
     // elicit2: rmcp's Auto lifecycle (server/discover, legacy fallback), so 2026-07-28 MRTR is exercised where offered.
-    let client = Arc::new(if lab.1 || lab.2.is_some() || lab.3 {
+    // logging / completion: Auto lifecycle too, so both eras are covered.
+    let auto = std::env::var("SEAMS_LOGGING").is_ok() || std::env::var("SEAMS_COMPLETE").is_ok();
+    let client = Arc::new(if lab.1 || lab.2.is_some() || lab.3 || auto {
         lab.serve_with_lifecycle(TokioChildProcess::new(cmd)?, ClientLifecycleMode::Auto { preferred_versions: vec![ProtocolVersion::V_2026_07_28], legacy_version: None }).await?
     } else {
         lab.serve(TokioChildProcess::new(cmd)?).await?
@@ -133,7 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let timeout = std::env::var("SEAMS_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()).map(std::time::Duration::from_millis);
     // maxtimeout scenario: reset the timeout on progress (opt-in; max_total_timeout left at its default, none).
     let reset_on_progress = std::env::var("SEAMS_PROGRESS_RESET").is_ok();
-    out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set"]})).await;
+    out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set", "logging.events", "logging.setLevel", "complete"]})).await;
 
     let mut tasks: HashMap<u64, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -213,6 +222,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         "resources.subscribe" => client.subscribe(SubscribeRequestParams::new(arg)).await.map(|_| json!({})),
                         "resources.unsubscribe" => client.unsubscribe(UnsubscribeRequestParams::new(arg)).await.map(|_| json!({})),
+                        "logging.setLevel" => client.set_level(SetLevelRequestParams::new(serde_json::from_value(json!(arg)).unwrap_or(rmcp::model::LoggingLevel::Warning))).await.map(|_| json!({})),
+                        "complete" => match serde_json::from_str::<CompleteRequestParams>(&arg) {
+                            Ok(p) => client.complete(p).await.map(|v| json!(v)),
+                            Err(e) => Ok(json!({"parse_error": e.to_string()})),
+                        },
                         "prompts.list" => client.list_all_prompts().await.map(|v| json!(v)),
                         "prompts.get" => client.get_prompt(GetPromptRequestParams::new(arg)).await.map(|v| json!(v)),
                         "resources.list" => client.list_all_resources().await.map(|v| json!(v)),
