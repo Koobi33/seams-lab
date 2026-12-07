@@ -58,7 +58,9 @@ const ignoreCancel = new Set<unknown>();
 let lateTool: unknown;
 // subscribe scenario (SEAMS_SUBSCRIBE=1): lab://counter with resources.subscribe. Module-level so the HTTP server's
 // per-request instances share it; `notifier` is the HTTP handler's subscriptions/listen bus (2026-07-28 over HTTP).
-const SUBSCRIBE = process.env.SEAMS_SUBSCRIBE === '1';
+// ressub scenarios: SEAMS_SUBSCRIBE=nosub serves resources with listChanged but without subscribe.
+const NOSUB = process.env.SEAMS_SUBSCRIBE === 'nosub';
+const SUBSCRIBE = process.env.SEAMS_SUBSCRIBE === '1' || NOSUB;
 // logging scenario: SEAMS_NO_LOGGING=1 serves without the logging capability (loggingnone). completion scenario:
 // SEAMS_COMPLETE=1 adds the completions capability, one prompt and one resource template to complete.
 const LOGGING = process.env.SEAMS_NO_LOGGING !== '1';
@@ -70,10 +72,14 @@ const FRAMEWORKS: Record<string, string[]> = { python: ['django', 'fastapi', 'fl
 let counter = 0;
 let extras = 0;
 let notifier: { resourceUpdated(uri: string): void; resourcesChanged(): void } | undefined;
+// ressub (stdio): the wire's own send, past the 2026-07-28 listen router, and the id of the client's last
+// subscriptions/listen, so stray_updated can put notifications on the wire that the router would drop.
+let rawSend: ((m: unknown) => Promise<void>) | undefined;
+let lastListenId: unknown;
 const buildServer = (): McpServer => {
     const server = new McpServer(
         { name: 'seams-lab', version: '0.1.0' },
-        { capabilities: { tools: {}, ...(LOGGING && { logging: {} }), ...(SUBSCRIBE && { resources: { subscribe: true, listChanged: true } }), ...(COMPLETE && { completions: {}, prompts: {}, resources: {} }) } }
+        { capabilities: { tools: {}, ...(LOGGING && { logging: {} }), ...(SUBSCRIBE && { resources: { listChanged: true, ...(!NOSUB && { subscribe: true }) } }), ...(COMPLETE && { completions: {}, prompts: {}, resources: {} }) } }
     );
     const lowLevel = server.server as unknown as { setNotificationHandler: Function; _oncancel(n: unknown): Promise<void> };
     lowLevel.setNotificationHandler('notifications/cancelled', (n: { params: { requestId?: unknown } }) =>
@@ -385,8 +391,23 @@ const buildServer = (): McpServer => {
         server.registerResource('counter', 'lab://counter', { mimeType: 'text/plain' }, counterRes);
         const extra = (n: number) => server.registerResource(`extra-${n}`, `lab://extra-${n}`, { mimeType: 'text/plain' }, uri => ({ contents: [{ uri: uri.href, text: 'extra' }] }));
         for (let n = 1; n <= extras; n++) extra(n);
-        server.server.setRequestHandler('resources/subscribe', async req => (subscribed.add(req.params.uri), {}));
-        server.server.setRequestHandler('resources/unsubscribe', async req => (subscribed.delete(req.params.uri), {}));
+        if (!NOSUB) {
+            server.server.setRequestHandler('resources/subscribe', async req => (subscribed.add(req.params.uri), {}));
+            server.server.setRequestHandler('resources/unsubscribe', async req => (subscribed.delete(req.params.uri), {}));
+        }
+        // ressub (d): resources/updated for a URI the client never subscribed to. On 2026-07-28 stdio also lab://counter
+        // tagged with a subscriptionId no listen request has (clients MUST correlate by it on stdio).
+        server.registerTool('stray_updated', { description: 'Send resources/updated for a URI nobody subscribed to', inputSchema: z.object({}) }, async () => {
+            const sent: string[] = [];
+            const tagged = (uri: string, id: unknown) => ({ jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri, _meta: { 'io.modelcontextprotocol/subscriptionId': id } } });
+            if (!modern()) await server.server.sendResourceUpdated({ uri: 'lab://never' }).then(() => sent.push('never'));
+            else if (rawSend) {
+                await rawSend(tagged('lab://never', lastListenId ?? 1)).then(() => sent.push(`never sub=${JSON.stringify(lastListenId ?? 1)}`));
+                await rawSend(tagged('lab://counter', 999999)).then(() => sent.push('counter sub=999999'));
+            }
+            event(`stray_updated era=${modern() ? '2026-07-28' : 'legacy'} sent=${sent.join(',') || 'none'}`);
+            return text(`stray sent: ${sent.join(',') || 'none'}`);
+        });
         // listChanged is nullish: some adapters send null for an omitted optional argument.
         server.registerTool(
             'bump_counter',
@@ -525,6 +546,7 @@ const buildServer = (): McpServer => {
 // "pid" tags one connection: the process on stdio, the session (or the process for 2026-07-28 traffic) on HTTP.
 const logRecv = (tag: number, m: unknown) => {
     const msg = (m ?? {}) as { id?: unknown; method?: string; params?: { name?: string; requestId?: unknown; reason?: string } };
+    if (msg.method === 'subscriptions/listen') lastListenId = msg.id;
     // The 2026-07-28 era opens with server/discover instead of initialize.
     if (msg.method === 'initialize' || msg.method === 'server/discover') event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)}`);
     else if (msg.method === 'tools/call') event(`recv pid=${tag} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
@@ -612,8 +634,11 @@ if (args.includes('--http')) {
     wire.send = (m, o) => {
         const msg = m as { method?: string; params?: { requestId?: unknown } };
         if (msg.method === 'notifications/cancelled') event(`sent cancelled requestId=${JSON.stringify(msg.params?.requestId)}`);
+        // ressub: what actually leaves the server, after the listen router's filtering.
+        if (msg.method === 'notifications/resources/updated') event(`sent updated ${JSON.stringify(msg.params ?? {})}`);
         return send(m, o);
     };
+    rawSend = m => send(m as never);
     const onmessage = wire.onmessage!;
     wire.onmessage = (m, extra) => (logRecv(process.pid, m), onmessage(m, extra));
     console.error('[server] serving over stdio');

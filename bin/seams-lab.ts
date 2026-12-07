@@ -852,6 +852,101 @@ async function runSampling(client: Client, base: Omit<Result, 'outcome' | 'durat
 // config option via SEAMS_LOG_LEVEL on a second client): what the server got, and only warning+ arrive;
 // (c) loggingnone: a server without the capability: does the client send setLevel anyway, and survive -32601.
 const LEVELS = ['debug', 'info', 'notice', 'warning', 'error', 'critical', 'alert', 'emergency'];
+// ressub scenarios, spec 2025-11-25 server/resources#subscriptions and 2026-07-28 basic/patterns/subscriptions.
+// (a) subscribe, updated reaches the client's callback, re-read gives the new value; (d) resources/updated for a URI
+// never subscribed to (and on 2026-07-28 stdio, lab://counter tagged with an unknown subscriptionId): the client keeps
+// working; (b) unsubscribe: quiet on the client and nothing more on the wire; (e) era: 2026-07-28 uses
+// subscriptions/listen with resourceSubscriptions and ends it with notifications/cancelled, never resources/subscribe.
+// noSub (c): the server has no resources.subscribe; a 2025-era client MUST NOT send resources/subscribe (lifecycle:
+// only negotiated capabilities); on 2026-07-28 the ack drops resourceSubscriptions and the client SHOULD notice.
+async function runResSub(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, noSub: boolean): Promise<Result> {
+    const URI = 'lab://counter';
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    const wait = (ms: number) => new Promise(res => setTimeout(res, ms));
+    const short = (r: Settled) => (r.state === 'rejected' ? `fails: ${r.error.slice(0, 70)}` : r.state);
+    const ex = client.extra ?? {};
+    const events = client.events ?? [];
+    const updates = (uri = URI) => events.filter(e => e.kind === 'updated' && e.uri === uri).length;
+    const counterOf = (r: Settled | undefined) => Number(/counter=(\d+)/.exec(JSON.stringify(r?.state === 'resolved' ? r.value : ''))?.[1]);
+    const bump = (times: number) => settle(client.call('bump_counter', { times }), 20_000);
+    const works = async () => {
+        const r = await settle(client.call('weather', { city: 'Oslo' }), 15_000);
+        return r.state === 'resolved' && errorShape(r.value) === 'success';
+    };
+    const era = () => {
+        const s = readServer();
+        return /version=(\S+)/.exec(s.find(l => l.startsWith('initialized')) ?? '')?.[1] ?? (s.some(l => /server\/discover|subscriptions\/listen/.test(l)) ? '2026-07-28' : 'unknown');
+    };
+    const sentUpdates = (from: number) => readServer().slice(from).filter(l => l.startsWith('sent updated') && l.includes(`"${URI}"`)).length;
+    const wire = () => {
+        const s = readServer();
+        const listen = s.filter(l => / subscriptions\/listen /.test(l));
+        return { subscribe: s.some(l => / resources\/subscribe /.test(l)), listenRS: listen.filter(l => /resourceSubscriptions/.test(l)), listenIds: listen.filter(l => /resourceSubscriptions/.test(l)).map(l => / id=(\S+)/.exec(l)?.[1]) };
+    };
+    const noise: string[] = [];
+    const onNoise = (e: unknown) => noise.push(String(e instanceof Error ? e.message : e).slice(0, 200));
+    process.on('unhandledRejection', onNoise);
+    process.on('uncaughtException', onNoise);
+    try {
+        await bump(0); // the client is connected (langchain subscribes at connect) and the era is known
+        if (!ex['resources.subscribe']) return { ...base, outcome: `no subscription API; era ${era()}`, durationMs: 0, detail: { server: readServer() } };
+        const sub = await settle(ex['resources.subscribe'](URI), 15_000);
+        await wait(500);
+        if (noSub) {
+            const b = await bump(2);
+            await wait(700);
+            const w = wire();
+            const onWire = w.subscribe ? 'SENT resources/subscribe' : w.listenRS.length ? 'listen asks resourceSubscriptions' : 'nothing sent';
+            const ok = await works();
+            const outcome = `era ${era()}; ${onWire}; API ${short(sub)}; updates ${updates()}${ok ? '' : '; client broken after'}${noise.length ? `; unhandled: ${noise[0].slice(0, 60)}` : ''}`;
+            return { ...base, outcome, durationMs: b.durationMs, detail: { sub, wire: w, events, noise, server: readServer() } };
+        }
+        // (a)
+        const b3 = await bump(3);
+        await wait(700);
+        const got = updates();
+        const reread = ex['resources.read'] ? await settle(ex['resources.read'](URI), 15_000) : undefined;
+        const reRead = !reread ? 'no read API' : reread.state !== 'resolved' ? `re-read ${short(reread)}` : counterOf(reread) === counterOf(b3) ? 're-read ok' : `re-read stale (${counterOf(reread)} vs ${counterOf(b3)})`;
+        // (d)
+        const [n0, c0] = [noise.length, updates()];
+        const stray = await settle(client.call('stray_updated', {}), 15_000);
+        await wait(700);
+        const strayLine = readServer().find(l => l.startsWith('stray_updated')) ?? '';
+        const never = updates('lab://never');
+        const unknownId = /counter sub=/.test(strayLine) ? (updates() > c0 ? 'unknown subscriptionId DELIVERED' : 'unknown subscriptionId dropped') : '';
+        // Still working: a real update after the stray ones reaches the callback, and a tool call succeeds.
+        const c1 = updates();
+        const b1 = await bump(1);
+        await wait(700);
+        const alive = b1.state === 'resolved' && (sub.state !== 'resolved' || updates() > c1) && (await works());
+        const strayText = [`stray: ${stray.state !== 'resolved' ? short(stray) : alive ? 'survives' : 'BROKEN after'}`, never ? `never->callback ${never}` : 'never ignored', unknownId, noise.length > n0 ? `unhandled: ${noise[n0].slice(0, 60)}` : ''].filter(Boolean).join(', ');
+        // (b)
+        let unsubText = 'no unsubscribe API';
+        let unsub: Settled | undefined;
+        const mark = readServer().length;
+        if (ex['resources.unsubscribe']) {
+            unsub = await settle(ex['resources.unsubscribe'](URI), 15_000);
+            await wait(300);
+            const n = updates();
+            await bump(2);
+            await wait(700);
+            const after = updates() - n;
+            const onWire = sentUpdates(mark);
+            unsubText = unsub.state !== 'resolved' ? `unsubscribe ${short(unsub)}` : `${after ? `${after} updates after unsubscribe` : 'quiet after unsubscribe'}${onWire ? ` (server sent ${onWire})` : ''}`;
+        }
+        // (e)
+        const w = wire();
+        const e = era();
+        const cancelled = w.listenIds.some(id => readServer().some(l => new RegExp(`recv pid=\\S+ cancelled requestId=${id!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} `).test(l)));
+        const eraText = e !== '2026-07-28' ? `era ${e}${w.listenRS.length ? ' (listen on a legacy connection)' : ''}` : `era 2026-07-28: ${w.subscribe ? 'SENT resources/subscribe' : w.listenRS.length ? 'listen' : 'no listen'}${unsub?.state === 'resolved' ? (cancelled ? ', listen cancelled' : ', listen NOT cancelled') : ''}`;
+        const outcome = `${sub.state === 'resolved' ? '' : `subscribe ${short(sub)}; `}updates ${got}/3; ${reRead}; ${strayText}; ${unsubText}; ${eraText}`;
+        return { ...base, outcome, durationMs: b3.durationMs, detail: { sub, b3, reread, stray, strayLine, unsub, wire: w, events, noise, server: readServer() } };
+    } finally {
+        process.off('unhandledRejection', onNoise);
+        process.off('uncaughtException', onNoise);
+    }
+}
+
 async function runLogging(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, serverLogs: boolean, remake: (env: Record<string, string>) => Promise<Client>): Promise<Result> {
     const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
     const wait = (ms: number) => new Promise(res => setTimeout(res, ms));
@@ -1043,6 +1138,8 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (scenario === 'maxtimeout') Object.assign(timeoutEnv, { SEAMS_PROGRESS_RESET: '1' });
     // subscribe: the stdio server gets lab://counter and resources.subscribe; adapters wire their update callbacks.
     if (scenario === 'subscribe') Object.assign(timeoutEnv, { SEAMS_SUBSCRIBE: '1' });
+    // ressub / ressublegacy (2025 era forced) / ressubnone (2025 era, server without resources.subscribe) / ressubnone26.
+    if (/^ressub/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_SUBSCRIBE: /none/.test(scenario) ? 'nosub' : '1', ...(/legacy|none$/.test(scenario) && { SEAMS_LEGACY_ONLY: '1' }) });
     // elicit2: adapters register an elicitation handler (elicitAnswer); elicit2legacy forces the 2025 era on the server.
     if (scenario === 'elicit2' || scenario === 'elicit2legacy') Object.assign(timeoutEnv, { SEAMS_ELICIT: '1', ...(scenario === 'elicit2legacy' && { SEAMS_LEGACY_ONLY: '1' }) });
     // roots / rootslegacy (2025 era forced) / rootsnone: SEAMS_ROOTS=on|none; adapters with a roots API configure "proj a".
@@ -1420,6 +1517,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
         if (scenario === 'elicit2' || scenario === 'elicit2legacy') return await runElicit2(client, base, eventLog, capMs);
         if (rootsDirs.length) return await runRoots(client, base, eventLog, rootsDirs, scenario !== 'rootsnone');
         if (/^sampling/.test(scenario)) return await runSampling(client, base, eventLog, scenario !== 'samplingnone');
+        if (/^ressub/.test(scenario)) return await runResSub(client, base, eventLog, /none/.test(scenario));
         if (/^logging/.test(scenario)) return await runLogging(client, base, eventLog, scenario !== 'loggingnone', env => make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv, ...env }, targetUrl ? { url: targetUrl } : undefined));
         if (/^completion/.test(scenario)) return await runCompletion(client, base, eventLog);
         if (scenario === 'elicit') {
