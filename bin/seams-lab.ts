@@ -2,10 +2,11 @@
 // Run one failure scenario against one MCP client and print the result as JSON.
 // Usage: seams-lab run --client <name> --scenario <name> [--cap-ms N]
 //        seams-lab matrix [--clients a,b] [--scenarios x,y] [--out results.jsonl] [--prev previous.jsonl]
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, existsSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export type CallOptions = { signal?: AbortSignal };
 export type Client = {
@@ -19,7 +20,8 @@ export type Client = {
     // subscribe scenario: what the client's own callbacks saw (resources/updated, resources/list_changed).
     events?: SubEvent[];
 };
-export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read' | 'resources.subscribe' | 'resources.unsubscribe';
+// roots.set (roots scenario): arg is JSON [{dir, uri, name}], the client's whole new root list.
+export type Extra = 'prompts.list' | 'prompts.get' | 'resources.list' | 'resources.templates' | 'resources.read' | 'resources.subscribe' | 'resources.unsubscribe' | 'roots.set';
 export type SubEvent = { kind: 'updated' | 'list_changed'; uri?: string };
 export type Result = {
     client: string;
@@ -178,7 +180,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     'mcp-use-ts': async (env, target) => {
         process.env.MCP_USE_ANONYMIZED_TELEMETRY = 'false';
         const { MCPClient } = await import('@mcp-use/client');
-        const lab = { ...(target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }), ...(env.SEAMS_ELICIT && { onElicitation: elicitAnswer }) };
+        // roots: the server entry's "roots" list; session.setRoots changes it and notifies.
+        const lab = { ...(target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }), ...(env.SEAMS_ELICIT && { onElicitation: elicitAnswer }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
         const client = MCPClient.fromDict({ mcpServers: { lab } });
         const session = await client.createSession('lab');
         const known = new Set(session.connector.tools.map(t => t.name));
@@ -202,7 +205,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 'resources.templates': () => session.connector.listResourceTemplates(),
                 'resources.read': uri => session.connector.readResource(uri!),
                 'resources.subscribe': uri => session.subscribeToResource(uri!),
-                'resources.unsubscribe': uri => session.unsubscribeFromResource(uri!)
+                'resources.unsubscribe': uri => session.unsubscribeFromResource(uri!),
+                'roots.set': arg => session.setRoots((JSON.parse(arg!) as { uri: string; name: string }[]).map(({ uri, name }) => ({ uri, name })))
             },
             events,
             close: () => client.closeAllSessions()
@@ -333,7 +337,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const { setGenkitRuntimeConfig } = await import('@genkit-ai/core');
         setGenkitRuntimeConfig({ jsonSchemaMode: 'interpret' });
         const ai = genkit({});
-        const server = target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> };
+        // roots: mcpServer.roots; updateRoots changes them and sends roots/list_changed.
+        const server = { ...(target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
         const mcp = createMcpClient({ name: 'lab', mcpServer: server });
         await mcp.ready();
         // What generate() runs for a tool request: the tool action named "lab/<tool>".
@@ -349,6 +354,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                     if (!p) throw new Error(`getPrompt returned undefined for ${name}`);
                     return p.render({});
                 },
+                'roots.set': arg => mcp.updateRoots((JSON.parse(arg!) as { uri: string; name: string }[]).map(({ uri, name }) => ({ uri, name }))),
                 'resources.list': async () => (await mcp.getActiveResources(ai)).map((r: any) => r.__action.name),
                 'resources.read': async uri => {
                     const r = (await mcp.getActiveResources(ai)).find((a: any) => a.__action.metadata?.resource?.uri === uri || a.__action.name === `lab/${uri!.replace('lab://', '')}`) as any;
@@ -387,7 +393,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             : new core.MCPServerConfig(SERVER.command, SERVER.args, { ...process.env, ...env } as Record<string, string>);
         if (env.SEAMS_TIMEOUT_MS) cfg.timeout = Number(env.SEAMS_TIMEOUT_MS); // the "timeout" key of an mcpServers entry
         const ctx = { sanitizationConfig: {}, emitMcpDiagnostic: () => {}, isTrustedFolder: () => true };
-        const workspace = new core.WorkspaceContext(process.cwd());
+        // roots: the CLI answers roots/list with its workspace directories and sends list_changed when one is added.
+        const workspace = new core.WorkspaceContext(env.SEAMS_ROOTS_DIR ?? process.cwd());
         // subscribe: the CLI's McpClient wraps the same connection and registers the list_changed handlers
         // (resources/list_changed -> refreshResources). Gemini CLI has no resources/subscribe.
         const managed = env.SEAMS_SUBSCRIBE ? new core.McpClient('lab', cfg, workspace, ctx, false, '0.0.0') : undefined;
@@ -403,6 +410,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             },
             // What the CLI registers: prompts become slash commands, resources go to the @-mention registry that read_mcp_resource uses.
             extra: {
+                ...(env.SEAMS_ROOTS_DIR && { 'roots.set': async (arg?: string) => (JSON.parse(arg!) as { dir: string }[]).forEach(({ dir }) => workspace.getDirectories().includes(dir) || workspace.addDirectory(dir)) }),
                 'prompts.list': async () => (await core.discoverPrompts('lab', mcp, ctx)).map((p: any) => p.name),
                 'prompts.get': async name => {
                     const p = (await core.discoverPrompts('lab', mcp, ctx)).find((x: any) => x.name === name);
@@ -421,9 +429,12 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     'mcp-sdk': async (env, target) => {
         const { Client: McpClient } = await import('@modelcontextprotocol/client');
         const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
-        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT ? { capabilities: { elicitation: { form: {} } }, versionNegotiation: { mode: 'auto' } } : undefined);
+        // roots: capabilities.roots + a roots/list handler (serves the 2026-07-28 embedded request too), sendRootsListChanged.
+        let roots = env.SEAMS_ROOTS_DIR ? rootsOf([env.SEAMS_ROOTS_DIR]) : undefined;
+        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT || env.SEAMS_ROOTS ? { capabilities: { ...(env.SEAMS_ELICIT && { elicitation: { form: {} } }), ...(roots && { roots: { listChanged: true } }) }, versionNegotiation: { mode: 'auto' } } : undefined);
         // elicit2: one handler serves both eras (2026-07-28 inputRequired is fulfilled through it and retried).
         if (env.SEAMS_ELICIT) client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
+        if (roots) client.setRequestHandler('roots/list', () => ({ roots: roots!.map(({ uri, name }) => ({ uri, name })) }));
         if (target?.url) {
             const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
             await client.connect(new StreamableHTTPClientTransport(new URL(target.url)));
@@ -446,7 +457,8 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
                 'resources.templates': () => client.listResourceTemplates(),
                 'resources.read': uri => client.readResource({ uri: uri! }),
                 'resources.subscribe': async uri => (modern() ? (listen = await client.listen({ resourceSubscriptions: [uri!], resourcesListChanged: true })) : client.subscribeResource({ uri: uri! })),
-                'resources.unsubscribe': async uri => (modern() ? listen?.close() : client.unsubscribeResource({ uri: uri! }))
+                'resources.unsubscribe': async uri => (modern() ? listen?.close() : client.unsubscribeResource({ uri: uri! })),
+                ...(roots && { 'roots.set': async (arg?: string) => ((roots = JSON.parse(arg!)), client.sendRootsListChanged()) })
             },
             close: () => client.close()
         };
@@ -635,6 +647,79 @@ async function runElicit2(client: Client, base: Omit<Result, 'outcome' | 'durati
     return { ...base, outcome, durationMs: Date.now() - t0, detail: { cases, server: server.filter(l => /elicit_case|response id|cancelled/.test(l)) } };
 }
 
+// roots scenario: root directories with a space in the path, so a client that builds the URI from a path must encode it.
+export const rootsOf = (dirs: string[]) => dirs.map(dir => ({ dir, uri: pathToFileURL(dir).href, name: path.basename(dir) }));
+
+// Spec 2025-11-25 client/roots: a client with roots MUST declare the capability, answers roots/list, and with
+// listChanged MUST send notifications/roots/list_changed when they change; without the capability it SHOULD answer
+// -32601. Root URIs MUST be file://. 2026-07-28 (roots deprecated, SEP-2577): roots/list is an embedded inputRequired
+// request, the capability is per request, and roots/list_changed is gone. roots: the adapter configures "proj a" through
+// its public API, then adds "proj b" (extra 'roots.set'); rootsnone: no roots configured, the server sends roots/list anyway.
+async function runRoots(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, eventLog: string, dirs: string[], configured: boolean): Promise<Result> {
+    const readServer = () => (existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : []);
+    const ask = async () => {
+        const r = await settle(client.call('list_roots', configured ? {} : { force: true }), 20_000);
+        const t = (r.state === 'resolved' ? JSON.stringify(r.value) : r.state === 'rejected' ? r.error : '').replace(/\\"/g, '"');
+        const era = /roots era=(\S+)/.exec(t)?.[1];
+        const caps = /caps=(\S+?) (?:result|error|skipped)/.exec(t)?.[1];
+        const at = t.indexOf('result={') + 7;
+        let depth = 0, end = at;
+        if (at > 6) for (; end < t.length && (end === at || depth > 0); end++) depth += t[end] === '{' ? 1 : t[end] === '}' ? -1 : 0;
+        const result = at > 6 ? t.slice(at, end) : undefined;
+        const error = /error code=(\S+) ([^"]*)/.exec(t);
+        const label = r.state === 'pending' ? 'hangs' : result ? result : error ? `error ${error[1]} ${error[2].slice(0, 60)}` : /skipped/.test(t) ? 'skipped (no capability)' : `caller: ${describe(r)} ${t.slice(0, 120)}`;
+        let uris: string[] | undefined;
+        try {
+            uris = result ? (JSON.parse(result).roots as { uri: string }[]).map(x => x.uri) : undefined;
+        } catch {}
+        return { r, era, caps, result, label, uris };
+    };
+    // (d) MUST be file://; a raw space is not a valid URI; it must name the configured directory.
+    const badUris = (uris: string[]) =>
+        uris.flatMap(u => {
+            if (!u.startsWith('file://')) return [`not file:// (${u.slice(0, 40)})`];
+            if (/\s/.test(u)) return [`unencoded space (${u.slice(-30)})`];
+            try {
+                return dirs.includes(fileURLToPath(u)) ? [] : [`unknown dir (${u.slice(-30)})`];
+            } catch (e) {
+                return [`unparsable (${(e as Error).message.slice(0, 40)})`];
+            }
+        });
+    const want = rootsOf(dirs.slice(0, 1)).map(x => x.uri);
+    const first = await ask();
+    const era = first.era ?? 'unknown';
+    const parts = [`era ${era} caps ${first.caps ?? '?'}`];
+    if (!configured) {
+        // (b) Without the roots capability: -32601 (SHOULD). A client that declares roots anyway is reported as such.
+        const code = /^error (\S+)/.exec(first.label)?.[1];
+        parts.push(first.caps && first.caps !== 'null' ? `declares roots unconfigured, answers ${first.label}` : code === '-32601' ? 'ok -32601' : code ? `wrong code ${first.label}` : first.uris ? `answers without capability ${first.label}` : first.label);
+        return { ...base, outcome: parts.join('; '), durationMs: first.r.durationMs, detail: { first, server: readServer().filter(l => /list_roots|roots\/|response id/.test(l)) } };
+    }
+    // (a) the configured list, (d) valid URIs.
+    const listOk = (uris: string[] | undefined, expect: string[]) => (!uris ? first.label : [...uris].sort().join() === [...expect].sort().join() ? 'ok' : `got ${JSON.stringify(uris).slice(0, 120)}`);
+    parts.push(`list: ${listOk(first.uris, want)}`);
+    const bad = badUris(first.uris ?? []);
+    if (bad.length) parts.push(`uris: ${bad.join(', ')}`);
+    // (c) change through the public API: list_changed (2025 era, if declared) and the new list on the next roots/list.
+    const set = client.extra?.['roots.set'];
+    let change: unknown;
+    if (!set) parts.push('change: no API');
+    else {
+        const mark = readServer().length;
+        const s = await settle(set(JSON.stringify(rootsOf(dirs))), 10_000);
+        await new Promise(res => setTimeout(res, 1500));
+        const notified = readServer().slice(mark).some(l => /roots\/list_changed/.test(l));
+        const second = await ask();
+        const listChangedDeclared = /listChanged":true/.test(first.caps ?? '');
+        const n = era === '2026-07-28' ? (notified ? 'list_changed sent (not in 2026-07-28)' : 'no list_changed (none in 2026-07-28)') : notified ? 'list_changed' : listChangedDeclared ? 'NO list_changed (declared listChanged)' : 'no list_changed (not declared)';
+        parts.push(`change: ${s.state === 'rejected' ? `set fails: ${s.error.slice(0, 80)}; ` : ''}${n}, relist ${listOk(second.uris, rootsOf(dirs).map(x => x.uri))}`);
+        const bad2 = badUris(second.uris ?? []).filter(b => !bad.includes(b));
+        if (bad2.length) parts.push(`uris after change: ${bad2.join(', ')}`);
+        change = { s, notified, second };
+    }
+    return { ...base, outcome: parts.join('; '), durationMs: first.r.durationMs, detail: { first, change, server: readServer().filter(l => /list_roots|roots\/|response id/.test(l)) } };
+}
+
 export async function runScenario(clientName: string, scenario: string, capMs = 75_000): Promise<Result> {
     const make = CLIENTS[clientName];
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
@@ -652,6 +737,11 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     if (scenario === 'subscribe') Object.assign(timeoutEnv, { SEAMS_SUBSCRIBE: '1' });
     // elicit2: adapters register an elicitation handler (elicitAnswer); elicit2legacy forces the 2025 era on the server.
     if (scenario === 'elicit2' || scenario === 'elicit2legacy') Object.assign(timeoutEnv, { SEAMS_ELICIT: '1', ...(scenario === 'elicit2legacy' && { SEAMS_LEGACY_ONLY: '1' }) });
+    // roots / rootslegacy (2025 era forced) / rootsnone: SEAMS_ROOTS=on|none; adapters with a roots API configure "proj a".
+    // rootsnone is 2025-era only: -32601 is defined there, and on 2026-07-28 the server SDK won't ask without the capability.
+    const rootsDirs = /^roots/.test(scenario) ? ['proj a', 'proj b'].map(d => path.join(realpathSync(mkdtempSync(path.join(tmpdir(), 'seams roots-'))), d)) : [];
+    rootsDirs.forEach(d => mkdirSync(d));
+    if (rootsDirs.length) Object.assign(timeoutEnv, { SEAMS_ROOTS: scenario === 'rootsnone' ? 'none' : 'on', ...(scenario !== 'rootsnone' && { SEAMS_ROOTS_DIR: rootsDirs[0], SEAMS_ROOTS_URI: pathToFileURL(rootsDirs[0]).href }), ...(scenario !== 'roots' && { SEAMS_LEGACY_ONLY: '1' }) });
     const client = await make({ SEAMS_EVENT_LOG: eventLog, ...timeoutEnv }, targetUrl ? { url: targetUrl } : undefined);
     const base = { client: clientName, clientVersion: client.version, scenario, transport: (targetUrl ? 'http' : 'stdio') as 'stdio' };
     try {
@@ -1013,6 +1103,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
             return { ...base, outcome, durationMs: r.durationMs, detail: r };
         }
         if (scenario === 'elicit2' || scenario === 'elicit2legacy') return await runElicit2(client, base, eventLog, capMs);
+        if (rootsDirs.length) return await runRoots(client, base, eventLog, rootsDirs, scenario !== 'rootsnone');
         if (scenario === 'elicit') {
             const r = await settle(client.call('ask_user', {}), Math.min(capMs, 30_000));
             const text = JSON.stringify(r.state === 'resolved' ? r.value : r.state === 'rejected' ? r.error : '');

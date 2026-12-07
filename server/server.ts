@@ -131,6 +131,35 @@ const buildServer = (): McpServer => {
         }
     );
 
+    // roots scenario. 2025-11-25 client/roots: a raw roots/list (the client SHOULD answer -32601 without the roots
+    // capability; `force` sends it anyway). 2026-07-28: inputRequired with an embedded roots/list (capability in the
+    // request envelope). Either way the tool reports what came back, unvalidated.
+    server.registerTool(
+        'list_roots',
+        { description: 'Ask the client for its roots and report the raw answer', inputSchema: z.object({ force: z.boolean().nullish() }) },
+        async ({ force }, ctx) => {
+            if (server.server.getNegotiatedProtocolVersion() === '2026-07-28') {
+                const env = ctx.mcpReq.envelope as Record<string, { roots?: unknown }> | undefined;
+                const caps = JSON.stringify(env?.['io.modelcontextprotocol/clientCapabilities']?.roots ?? null);
+                const answer = ctx.mcpReq.inputResponses?.r;
+                if (answer !== undefined) return text(`roots era=2026-07-28 caps=${caps} result=${JSON.stringify(answer)}`);
+                if (caps === 'null' && !force) return text(`roots era=2026-07-28 caps=null skipped`);
+                return inputRequired({ inputRequests: { r: inputRequired.listRoots() }, requestState: 'roots-1' });
+            }
+            const caps = JSON.stringify(server.server.getClientCapabilities()?.roots ?? null);
+            if (caps === 'null' && !force) return text(`roots era=legacy caps=null skipped`);
+            try {
+                const r = await ctx.mcpReq.send({ method: 'roots/list' } as never, { timeout: 8000 });
+                event(`list_roots answered ${JSON.stringify(r)}`);
+                return text(`roots era=legacy caps=${caps} result=${JSON.stringify(r)}`);
+            } catch (e) {
+                const err = e as { code?: number; message: string };
+                event(`list_roots error code=${err.code} ${err.message}`);
+                return text(`roots era=legacy caps=${caps} error code=${err.code ?? 'none'} ${err.message.slice(0, 200)}`);
+            }
+        }
+    );
+
     // list_changed scenario: add_tool registers late_tool; the SDK then sends notifications/tools/list_changed.
     server.registerTool('add_tool', { description: 'Register a new tool named late_tool', inputSchema: z.object({}) }, async () => {
         if (!lateTool) lateTool = server.registerTool('late_tool', { description: 'Added at runtime', inputSchema: z.object({}) }, async () => text('late tool ran'));
@@ -390,6 +419,8 @@ const logRecv = (tag: number, m: unknown) => {
     else if (msg.method === 'tools/call') event(`recv pid=${tag} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
     // subscribe scenario: what the client does about resources, on the wire.
     else if (/^(resources\/|subscriptions\/listen$)/.test(msg.method ?? '')) event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)} ${JSON.stringify({ ...msg.params, _meta: undefined }).slice(0, 160)}`);
+    // roots scenario: the client's notifications/roots/list_changed.
+    else if (msg.method === 'notifications/roots/list_changed') event(`recv pid=${tag} roots/list_changed`);
     else if (msg.method === 'notifications/cancelled') event(`recv pid=${tag} cancelled requestId=${JSON.stringify(msg.params?.requestId)} reason=${JSON.stringify(msg.params?.reason ?? null)}`);
     // elicit2 scenario: the client's answers to server-to-client requests (late ones after a cancel included).
     else if (!msg.method && msg.id !== undefined) event(`recv pid=${tag} response id=${JSON.stringify(msg.id)} ${JSON.stringify((m as { result?: unknown; error?: unknown }).result ?? (m as { error?: unknown }).error ?? null).slice(0, 160)}`);

@@ -24,6 +24,20 @@ def opt(key, value=None):
 
 
 ELICIT = os.environ.get("SEAMS_ELICIT") == "1"
+# roots scenario: the configured root URIs ("proj a"); extra "roots.set" replaces them with JSON [{dir, uri, name}].
+root_uris = [os.environ["SEAMS_ROOTS_URI"]] if os.environ.get("SEAMS_ROOTS_URI") else []
+
+
+def set_root_uris(arg):
+    root_uris[:] = [r["uri"] for r in json.loads(arg)]
+
+
+def mcp_roots():
+    try:
+        from mcp_types import Root
+    except ImportError:
+        from mcp.types import Root
+    return [Root(uri=u, name=u.rstrip("/").split("/")[-1]) for u in root_uris]
 
 
 async def elicit_answer(message, mode=None):
@@ -123,10 +137,12 @@ async def open_pydantic_ai():
     from pydantic_ai.mcp import MCPToolset
 
     subs = Subs()
+    # roots: MCPToolset(roots=...) takes a RootsHandler; changes go out through its FastMCP client.
+    roots_kw = {"roots": lambda ctx: list(root_uris)} if root_uris else {}
     if isinstance(server_cmd, dict):
-        toolset = MCPToolset(server_cmd["url"], message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}))
+        toolset = MCPToolset(server_cmd["url"], message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}), **roots_kw)
     else:
-        toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True), message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}))
+        toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True), message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}), **roots_kw)
     await toolset.__aenter__()
 
     async def call(name, args):
@@ -141,6 +157,8 @@ async def open_pydantic_ai():
         # The toolset's own FastMCP client (MCPToolset.client) carries the session.
         **subs.extras(lambda: toolset.client.session),
     }
+    if root_uris:
+        extras["roots.set"] = lambda arg: (set_root_uris(arg), toolset.client.send_roots_list_changed())[1]
     return md.version("pydantic-ai-slim"), call, lambda: toolset.__aexit__(None, None, None), extras
 
 
@@ -506,7 +524,9 @@ async def open_langchain_py():
     # elicit2: a FastMCP Client with its own elicitation_handler, which MCPAdapter honors (SEAMS_ELICIT_LC=legacy);
     # by default the adapter answers with a LangGraph interrupt, driven in call() below.
     own = ELICIT and os.environ.get("SEAMS_ELICIT_LC") == "legacy"
-    adapter = MCPAdapter(Client(target, **opt("timeout"), **({"elicitation_handler": elicit_fastmcp} if own else {})) if TIMEOUT or own else target)
+    # roots: a FastMCP Client with roots= (a RootsHandler), which MCPAdapter accepts in place of a target.
+    fc = Client(target, **opt("timeout"), **({"elicitation_handler": elicit_fastmcp} if own else {}), **({"roots": lambda ctx: list(root_uris)} if root_uris else {})) if TIMEOUT or own or root_uris else None
+    adapter = MCPAdapter(fc or target)
     await adapter.__aenter__()
     tools = {t.name: t for t in await adapter.list_tools()}
     graph = None
@@ -544,7 +564,9 @@ async def open_langchain_py():
         # ToolMessage: content goes to the model, artifact (structuredContent) stays with the app.
         return {"status": msg.status, "content": msg.content, "artifact": msg.artifact}
 
-    return md.version("langchain"), call, lambda: adapter.__aexit__(None, None, None)
+    # MCPAdapter clones the client it is given; adapter.client is the connected one.
+    extras = {"roots.set": lambda arg: (set_root_uris(arg), adapter.client.send_roots_list_changed())[1]} if root_uris else {}
+    return md.version("langchain"), call, lambda: adapter.__aexit__(None, None, None), extras
 
 
 async def open_mcp_use():
@@ -555,7 +577,8 @@ async def open_mcp_use():
 
     lab = {"url": server_cmd["url"]} if isinstance(server_cmd, dict) else {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
     subs = Subs()
-    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}))
+    # roots: MCPClient(roots=[Root]); connector.set_roots changes them and sends roots/list_changed.
+    client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}), **({"roots": mcp_roots()} if root_uris else {}))
     tools = {t.name: t for t in await LangChainAdapter().create_tools(client)}
 
     async def call(name, args):
@@ -583,6 +606,8 @@ async def open_mcp_use():
         # MCPClient takes a message_handler; the session's connector holds the ClientSession.
         **subs.extras(lambda: client.get_session("lab").connector.client_session),
     }
+    if root_uris:
+        extras["roots.set"] = lambda arg: (set_root_uris(arg), client.get_session("lab").connector.set_roots(mcp_roots()))[1]
     return md.version("mcp-use"), call, client.close_all_sessions, extras
 
 

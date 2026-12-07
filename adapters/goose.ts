@@ -105,7 +105,9 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
             GOOSE_TELEMETRY_ENABLED: 'false',
             GOOSE_MODE: 'auto'
         },
-        stdio: ['ignore', 'ignore', process.env.SEAMS_DEBUG ? 'inherit' : 'ignore']
+        stdio: ['ignore', 'ignore', process.env.SEAMS_DEBUG ? 'inherit' : 'ignore'],
+        // roots scenario: goose answers roots/list with its working directory.
+        ...(env.SEAMS_ROOTS_DIR && { cwd: env.SEAMS_ROOTS_DIR })
     });
     const exited = new Promise<number | null>(r => proc.on('exit', r));
     exited.then(code => {

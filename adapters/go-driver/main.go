@@ -84,8 +84,15 @@ func main() {
 		}
 		transport = &mcp.CommandTransport{Command: exec.Command(cmdLine[0], cmdLine[1:]...)}
 	}
+	// roots scenario: SEAMS_ROOTS=on keeps the SDK default capabilities (roots, listChanged) and adds the root;
+	// SEAMS_ROOTS=none turns roots off the documented way (Capabilities: &ClientCapabilities{}).
+	var caps *mcp.ClientCapabilities
+	if os.Getenv("SEAMS_ROOTS") == "none" {
+		caps = &mcp.ClientCapabilities{}
+	}
 	// subscribe scenario: the SDK's resource callbacks report to the runner as {"event": {...}} lines.
 	client := mcp.NewClient(&mcp.Implementation{Name: "seams-lab", Version: "0.1.0"}, &mcp.ClientOptions{
+		Capabilities: caps,
 		ResourceUpdatedHandler: func(_ context.Context, req *mcp.ResourceUpdatedNotificationRequest) {
 			out(map[string]any{"event": map[string]any{"kind": "updated", "uri": req.Params.URI}})
 		},
@@ -94,6 +101,9 @@ func main() {
 		},
 		ElicitationHandler: elicitHandler(),
 	})
+	if uri := os.Getenv("SEAMS_ROOTS_URI"); uri != "" {
+		client.AddRoots(&mcp.Root{URI: uri, Name: "proj a"})
+	}
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -112,7 +122,7 @@ func main() {
 	if ms, err := strconv.Atoi(os.Getenv("SEAMS_TIMEOUT_MS")); err == nil {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
-	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe"}})
+	out(map[string]any{"ready": true, "version": sdkVersion(), "extras": []string{"prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set"}})
 
 	var mu sync.Mutex
 	cancels := map[int]context.CancelFunc{}
@@ -155,6 +165,16 @@ func main() {
 			}(msg.ID, msg.Name, msg.Args)
 		case "extra":
 			go func(id int, method, arg string) {
+				if method == "roots.set" {
+					var roots []*mcp.Root
+					if err := json.Unmarshal([]byte(arg), &roots); err != nil {
+						out(map[string]any{"id": id, "error": err.Error(), "kind": "BadArg"})
+						return
+					}
+					client.AddRoots(roots...) // AddRoots replaces by URI and notifies connected sessions
+					out(map[string]any{"id": id, "ok": struct{}{}})
+					return
+				}
 				res, err := extra(ctx, session, method, arg)
 				if err != nil {
 					out(map[string]any{"id": id, "error": err.Error(), "kind": fmt.Sprintf("%T", err)})

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rmcp::{
     ClientHandler, RoleClient, ServiceExt,
     model::{
-        CallToolRequest, CallToolRequestParams, ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam,
+        CallToolRequest, CallToolRequestParams, ClientConfig, ListRootsResult, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData, GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceUpdatedNotificationParam,
         ServerNotification, ServerResult, SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
     },
     service::{ClientLifecycleMode, ClientServiceExt, NotificationContext, PeerRequestOptions, RequestContext},
@@ -25,15 +25,29 @@ async fn out(stdout: &Arc<Mutex<tokio::io::Stdout>>, v: Value) {
 
 // subscribe scenario: rmcp's resource callbacks report to the runner as {"event": {...}} lines.
 // elicit2 scenario (SEAMS_ELICIT=1): declare form elicitation and answer like elicitAnswer in bin/seams-lab.ts.
-struct Lab(Arc<Mutex<tokio::io::Stdout>>, bool);
+// roots scenario (SEAMS_ROOTS_URI): declare roots with listChanged and answer with the current list; None keeps
+// rmcp's defaults (no roots capability, the trait's default list_roots).
+struct Lab(Arc<Mutex<tokio::io::Stdout>>, bool, Option<Arc<Mutex<Vec<Value>>>>);
 
 impl ClientHandler for Lab {
     fn get_info(&self) -> ClientConfig {
         let mut config = ClientConfig::default();
+        let mut caps = json!({});
         if self.1 {
-            config.capabilities = serde_json::from_value(json!({"elicitation": {"form": {}}})).expect("capabilities");
+            caps["elicitation"] = json!({"form": {}});
         }
+        if self.2.is_some() {
+            caps["roots"] = json!({"listChanged": true});
+        }
+        config.capabilities = serde_json::from_value(caps).expect("capabilities");
         config
+    }
+    async fn list_roots(&self, _: RequestContext<RoleClient>) -> Result<ListRootsResult, ErrorData> {
+        match &self.2 {
+            Some(roots) => Ok(serde_json::from_value(json!({"roots": *roots.lock().await})).expect("roots")),
+            // Same as ClientHandler's default list_roots (rmcp 3.12.1 src/handler/client.rs:107).
+            None => Ok(ListRootsResult::default()),
+        }
     }
     async fn create_elicitation(&self, request: ElicitRequestParams, _: RequestContext<RoleClient>) -> Result<ElicitResult, ErrorData> {
         let message = match &request {
@@ -68,9 +82,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cmd = Command::new(&cmd_line[0]);
     cmd.args(&cmd_line[1..]).stderr(std::process::Stdio::null());
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
-    let lab = Lab(stdout.clone(), std::env::var("SEAMS_ELICIT").is_ok());
+    let roots = std::env::var("SEAMS_ROOTS_URI").ok().map(|uri| Arc::new(Mutex::new(vec![json!({"uri": uri, "name": "proj a"})])));
+    let lab = Lab(stdout.clone(), std::env::var("SEAMS_ELICIT").is_ok(), roots.clone());
     // elicit2: rmcp's Auto lifecycle (server/discover, legacy fallback), so 2026-07-28 MRTR is exercised where offered.
-    let client = Arc::new(if lab.1 {
+    let client = Arc::new(if lab.1 || lab.2.is_some() {
         lab.serve_with_lifecycle(TokioChildProcess::new(cmd)?, ClientLifecycleMode::Auto { preferred_versions: vec![ProtocolVersion::V_2026_07_28], legacy_version: None }).await?
     } else {
         lab.serve(TokioChildProcess::new(cmd)?).await?
@@ -83,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let timeout = std::env::var("SEAMS_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()).map(std::time::Duration::from_millis);
     // maxtimeout scenario: reset the timeout on progress (opt-in; max_total_timeout left at its default, none).
     let reset_on_progress = std::env::var("SEAMS_PROGRESS_RESET").is_ok();
-    out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe"]})).await;
+    out(&stdout, json!({"ready": true, "version": env!("RMCP_VERSION"), "extras": ["prompts.list", "prompts.get", "resources.list", "resources.templates", "resources.read", "resources.subscribe", "resources.unsubscribe", "roots.set"]})).await;
 
     let mut tasks: HashMap<u64, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -118,12 +133,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             // The prompts/resources API: list_all_* follow nextCursor; get/read by name or URI.
             Some("extra") => {
-                let (client, stdout, listen_stop) = (client.clone(), stdout.clone(), listen_stop.clone());
+                let (client, stdout, listen_stop, roots) = (client.clone(), stdout.clone(), listen_stop.clone(), roots.clone());
                 let arg = msg["arg"].as_str().unwrap_or("").to_string();
                 let method = msg["method"].as_str().unwrap_or("").to_string();
                 tokio::spawn(async move {
                     #[allow(deprecated)]
                     let result = match method.as_str() {
+                        "roots.set" => match &roots {
+                            Some(r) => {
+                                let list: Vec<Value> = serde_json::from_str::<Vec<Value>>(&arg).unwrap_or_default().into_iter().map(|v| json!({"uri": v["uri"], "name": v["name"]})).collect();
+                                *r.lock().await = list;
+                                client.notify_roots_list_changed().await.map(|_| json!({}))
+                            }
+                            None => Ok(json!({})),
+                        },
                         "resources.subscribe" if modern => {
                             let filter = SubscriptionFilter::builder().resource_subscription(arg).resources_list_changed().build();
                             match client.listen(filter).await {
