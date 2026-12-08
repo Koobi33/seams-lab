@@ -100,6 +100,21 @@ Empty cells: not run yet.
 - `eval/`: Inspect AI eval that runs an AI SDK agent through the agent bridge in Docker.
 - `agw/config.yaml`: agentgateway in front of the lab servers.
 
+## Test your own client
+
+If your agent framework or gateway talks MCP, you can run it through the same scenarios in about 30 lines.
+
+- Python client: add an `open_<name>()` to [adapters/py_driver.py](adapters/py_driver.py) that connects to the server it's given and returns `(version, call, close)`. `call(name, args)` returns what your framework hands to the model, not the raw MCP result. Add it to the dispatch dict at the bottom of that file and register it in `CLIENTS` in [bin/seams-lab.ts](bin/seams-lab.ts) with `pyDriver('<name>')`. `open_smolagents` is a short example.
+- Any other language: write a small driver process that reads `{"op": "call", "id": 1, "name": ..., "args": ...}` lines on stdin and answers `{"id": 1, "ok": ...}` or `{"id": 1, "error": ...}`, after a first `{"ready": true, "version": ...}` line. The protocol is described at the top of `py_driver.py`; the Rust ([adapters/rmcp-driver](adapters/rmcp-driver)) and Go ([adapters/go-driver](adapters/go-driver)) drivers follow it.
+
+Then:
+
+```sh
+npm run seams-lab -- matrix --clients <name> --out mine.jsonl
+```
+
+Each JSON line has an `outcome` for one scenario: what the model would see (`success` for an `isError` result is a bug), the error, `unsupported`, or `still pending after 75000 ms` for a hang. The test servers in `server/` show exactly what was sent.
+
 ## Quick start
 
 Node.js 22+.
