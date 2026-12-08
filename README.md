@@ -70,20 +70,20 @@ Reported upstream. Status as of 2026-12-07.
 
 Same MCP server, same scenario, default client settings unless noted.
 
-| Scenario | Vercel AI SDK `@ai-sdk/mcp` | LangChain `@langchain/mcp-adapters` | MCP TS SDK client | goose | agentgateway |
-|---|---|---|---|---|---|
-| Tool returns `isError: true` | reaches the model as success (#25585) | `ToolMessage` with `status: "error"` | | model sees the error | passed through as `isError` |
-| Cancel a tool call | server not told, runs all 5 s (#25701) | server stops (`cancelled after 3s`) | | | cancellation reaches the upstream |
-| Hung tool | never returns (70 s+, #25730) | rejects after 60 s | rejects after 60 s (v1 and v2) | rejects at the extension timeout | |
-| stdio server exits mid-call | rejects ("Connection closed") | rejects ("Connection closed") | | rejects at once ("Transport closed") | |
-| stdio server restarts | | tools stay dead: "Not connected" (#12341) | | extension stays dead: "Transport closed" until a new session | |
-| Response over 16 MB on stdio | 80 MB in 10.3 s, quadratic (#25704) | over 10 MB closes the transport (SDK limit) | | hangs 5 min (#13894) | |
-| 50 parallel calls | correct | correct | | | correct |
-| HTTP session lost (server restart, 404) | session cleared, `onSessionExpired` fires; later calls get 400 until a new client is created (by design) | every call fails "Session not found" (SDK v2, typescript-sdk#3056) | | starts a new session, calls work | |
-| 70 s job that reports progress every second | completes (no timeout by default) | rejects after 60 s; no `progressToken` sent | rejects after 60 s; no `progressToken` sent | completes, token sent | |
-| Result with a content block type from a newer spec, next to normal text | whole result rejected (`Invalid tools/call result`) | whole result rejected | whole result rejected | model gets an error instead of the text | |
-| Server asks the user mid-call (elicitation), client has no handler | refused at once, no hang | refused at once, no hang | refused at once, no hang | refused at once, no hang | |
-| Old server: answers `initialize` with 2024-11-05 or 2025-03-26, no `server/discover` | works (probes discover, falls back) | works (probes discover, falls back) | works | works | |
+| Scenario | Vercel AI SDK `@ai-sdk/mcp` | LangChain `@langchain/mcp-adapters` | MCP TS SDK client | goose | agentgateway | Codex CLI (`codex exec`, 0.174.0) |
+|---|---|---|---|---|---|---|
+| Tool returns `isError: true` | reaches the model as success (#25585) | `ToolMessage` with `status: "error"` | | model sees the error | passed through as `isError` | model gets the text with no error flag |
+| Cancel a tool call | server not told, runs all 5 s (#25701) | server stops (`cancelled after 3s`) | | | cancellation reaches the upstream | server gets `notifications/cancelled` and stops |
+| Hung tool | never returns (70 s+, #25730) | rejects after 60 s | rejects after 60 s (v1 and v2) | rejects at the extension timeout | | rejects at `tool_timeout_sec`, sends `notifications/cancelled` |
+| stdio server exits mid-call | rejects ("Connection closed") | rejects ("Connection closed") | | rejects at once ("Transport closed") | | rejects at once ("Transport closed") |
+| stdio server restarts | | tools stay dead: "Not connected" (#12341) | | extension stays dead: "Transport closed" until a new session | | server stays dead: "Transport closed" until a new session (#16899) |
+| Response over 16 MB on stdio | 80 MB in 10.3 s, quadratic (#25704) | over 10 MB closes the transport (SDK limit) | | hangs 5 min (#13894) | | over 8 MiB closes the transport, regression in 0.173.0 (#65857) |
+| 50 parallel calls | correct | correct | | | correct | |
+| HTTP session lost (server restart, 404) | session cleared, `onSessionExpired` fires; later calls get 400 until a new client is created (by design) | every call fails "Session not found" (SDK v2, typescript-sdk#3056) | | starts a new session, calls work | | starts a new session, calls work |
+| 70 s job that reports progress every second | completes (no timeout by default) | rejects after 60 s; no `progressToken` sent | rejects after 60 s; no `progressToken` sent | completes, token sent | | |
+| Result with a content block type from a newer spec, next to normal text | whole result rejected (`Invalid tools/call result`) | whole result rejected | whole result rejected | model gets an error instead of the text | | whole result rejected ("Unexpected response type") |
+| Server asks the user mid-call (elicitation), client has no handler | refused at once, no hang | refused at once, no hang | refused at once, no hang | refused at once, no hang | | declined at once (form request and `inputRequired`); an endless `inputRequired` loop stops after 10 rounds |
+| Old server: answers `initialize` with 2024-11-05 or 2025-03-26, no `server/discover` | works (probes discover, falls back) | works (probes discover, falls back) | works | works | | |
 
 Empty cells: not run yet.
 
