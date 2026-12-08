@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1",
+    "@openuidev/lang-core": "1.3.0",
+    "zod": "^4"
+  }
+}
