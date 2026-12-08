@@ -31,7 +31,8 @@ export async function litellmClient(root: string, serverCmd: string[], env: Reco
         config,
         `model_list: []\nmcp_servers:\n  lab:\n    transport: stdio\n    command: ${JSON.stringify(serverCmd[0])}\n    args: ${JSON.stringify(serverCmd.slice(1))}\n${serverEnv ? `    env:\n${serverEnv}\n` : ''}general_settings:\n  master_key: ${KEY}\n`
     );
-    const proxy = spawn(path.join(root, '.venv-litellm/bin/litellm'), ['--config', config, '--port', String(port)], {
+    // SEAMS_LITELLM_BIN: run a litellm built from a local checkout instead of the pinned .venv-litellm release.
+    const proxy = spawn(process.env.SEAMS_LITELLM_BIN ?? path.join(root, '.venv-litellm/bin/litellm'), ['--config', config, '--port', String(port)], {
         // timeoutcancel scenario: the gateway's own timeout toward the upstream server, in seconds.
         // A salt key is what lets the gateway continue a paginated listing (documented: no key, no continuation).
         env: { LITELLM_SALT_KEY: 'seams-lab-salt', ...process.env, LITELLM_ENABLE_MCP_STDIO: 'true', ...(env.SEAMS_TIMEOUT_MS && { LITELLM_MCP_CLIENT_TIMEOUT: String(Number(env.SEAMS_TIMEOUT_MS) / 1000) }) },
