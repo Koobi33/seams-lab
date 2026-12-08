@@ -74,7 +74,7 @@ Same MCP server, same scenario, default client settings unless noted.
 |---|---|---|---|---|---|---|---|
 | Tool returns `isError: true` | reaches the model as success (#25585) | `ToolMessage` with `status: "error"` | | model sees the error | passed through as `isError` | model gets the text with no error flag | model sees the error (`is_error`) |
 | Cancel a tool call | server not told, runs all 5 s (#25701) | server stops (`cancelled after 3s`) | | | cancellation reaches the upstream | server gets `notifications/cancelled` and stops | `interrupt()` sends `notifications/cancelled`, server stops |
-| Hung tool | never returns (70 s+, #25730) | rejects after 60 s | rejects after 60 s (v1 and v2) | rejects at the extension timeout | | rejects at `tool_timeout_sec`, sends `notifications/cancelled` | stdio: never returns (no default timeout); HTTP: rejects after 60 s (claude-agent-sdk-typescript#297) |
+| Hung tool | never returns (70 s+, #25730) | rejects after 60 s | rejects after 60 s (v1 and v2) | rejects at the extension timeout | | rejects at `tool_timeout_sec`, sends `notifications/cancelled` | stdio: never returns (no default timeout); HTTP: rejects after 60 s only if response headers have not arrived yet (claude-agent-sdk-typescript#297), and a 2025-era server gets no `notifications/cancelled`; an SSE answer from a 2025-era server never times out |
 | stdio server exits mid-call | rejects ("Connection closed") | rejects ("Connection closed") | | rejects at once ("Transport closed") | | rejects at once ("Transport closed") | model gets "Connection closed" as an error |
 | stdio server restarts | | tools stay dead: "Not connected" (#12341) | | extension stays dead: "Transport closed" until a new session | | server stays dead: "Transport closed" until a new session (#16899) | recovers on the next call |
 | Response over 16 MB on stdio | 80 MB in 10.3 s, quadratic (#25704) | over 10 MB closes the transport (SDK limit) | | hangs 5 min (#13894) | | over 8 MiB closes the transport, regression in 0.173.0 (#65857) | 40 MB in 1.7 s |
@@ -145,6 +145,7 @@ npx tsx agent/seams-probe.ts errors --http http://127.0.0.1:3333/mcp
 # a closed request stream counts as the cancel); the runner reads the server's event log from the same path
 SEAMS_EVENT_LOG=/tmp/ev.log npx tsx server/server.ts --http --stateful --port 3333
 SEAMS_TARGET_URL=http://127.0.0.1:3333/mcp SEAMS_EVENT_LOG=/tmp/ev.log npm run seams-lab -- run --client mcp-sdk --scenario timeoutcancel
+# SEAMS_JSON_RESPONSE=1 on the --stateful server answers 2025 sessions with plain JSON instead of SSE (probes/claude-http-timeout-cancel.mts)
 # Server-to-client scenarios (elicit2, roots, sampling, srvcancel) the same way; the *legacy and *none variants need the
 # server started with SEAMS_LEGACY_ONLY=1 (every request goes to the 2025 session path). Requests travel in-request. srvcancel also needs it; srvcancel26 does not.
 # logging, completion and ressub the same way, with the server env the scenario sets for stdio (SEAMS_NO_LOGGING,

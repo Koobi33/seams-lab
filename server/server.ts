@@ -815,6 +815,8 @@ if (args.includes('--http')) {
         const n = ++sessionCount;
         const transport: WebStandardStreamableHTTPServerTransport = new WebStandardStreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
+            // SEAMS_JSON_RESPONSE=1: plain JSON answers, so response headers wait for the result (no early SSE headers).
+            enableJsonResponse: process.env.SEAMS_JSON_RESPONSE === '1',
             onsessioninitialized: id => void sessions.set(id, { transport, n }),
             onsessionclosed: id => void sessions.delete(id)
         });
