@@ -63,6 +63,8 @@ Reported upstream. Status as of 2026-12-07.
 | MCP TypeScript SDK | The stdio client doesn't notice a server closing stdout; pending requests wait for the timeout (inherited by every client built on it) | [typescript-sdk#3285](https://github.com/modelcontextprotocol/typescript-sdk/issues/3285) | fix ready |
 | Vercel AI SDK `@ai-sdk/mcp` | stdio call hangs forever after the server closes stdout; `close()` never ends stdin or sends SIGKILL | [vercel/ai#25946](https://github.com/vercel/ai/issues/25946) | |
 | goose | On macOS a stdio extension that ignores stdin EOF keeps running after goose exits (no SIGTERM or SIGKILL) | [goose#14100](https://github.com/aaif-goose/goose/issues/14100) | |
+| openui `@openuidev/lang-core` | A tool result with only image, audio or resource content becomes `null`, and text blocks are glued without a separator | [openui#1866](https://github.com/thesysdev/openui/issues/1866) | fix ready |
+| smolagents `MCPClient` | One tool with no `properties` in its inputSchema stops every tool on the server from loading (`KeyError`) | [smolagents#3420](https://github.com/huggingface/smolagents/issues/3420) | fix ready |
 
 ## Client × scenario
 
