@@ -68,6 +68,13 @@ test('openai-agents (Python driver): parallel answers are not mixed up', async (
     assert.equal(r.outcome, 'correct');
 });
 
+const smolVenv = new URL('../.venv-smol/bin/python', import.meta.url).pathname;
+test('smolagents (Python driver, mcpadapt): parallel answers are not mixed up', { skip: !existsSync(smolVenv) && 'no .venv-smol' }, async () => {
+    const r = await runScenario('smolagents', 'parallel', 30_000);
+    assert.match(r.clientVersion, /^\d+\.\d+\.\d+/);
+    assert.equal(r.outcome, 'correct');
+});
+
 test('rmcp (Rust driver): errors arrive as an isError result', async () => {
     const r = await runScenario('rmcp', 'errors', 30_000);
     assert.match(r.clientVersion, /^\d+\.\d+\.\d+/);
