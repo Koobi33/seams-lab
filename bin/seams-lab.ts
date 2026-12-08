@@ -173,7 +173,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const version = execFileSync(path.join(ROOT, '.venv-litellm/bin/python'), ['-c', 'import importlib.metadata as m; print(m.version("litellm"))']).toString().trim();
         return litellmClient(ROOT, [SERVER.command, ...SERVER.args], env, version, elicitAnswer as never);
     },
-    rmcp: (env, target) => driverClient(path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
+    rmcp: (env, target) => driverClient(process.env.SEAMS_RMCP_DRIVER ?? path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
     // Official Go SDK client. Build once: cd adapters/go-driver && go build -o go-driver .
     // SEAMS_GO_DRIVER: a driver built against another go-sdk checkout (go mod edit -replace).
     'go-sdk': (env, target) => driverClient(process.env.SEAMS_GO_DRIVER ?? path.join(ROOT, 'adapters/go-driver/go-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
@@ -828,6 +828,87 @@ async function runOldServer(clientName: string, make: (env: Record<string, strin
     } finally {
         await client.close().catch(() => {});
     }
+}
+
+// Scenario "version" (not nightly): lifecycle version negotiation against server/old_server.py, every case on stdio
+// and Streamable HTTP. v0618 / v0326: the server answers an older version than asked; on HTTP the client MUST send
+// MCP-Protocol-Version on every later request and SHOULD send the negotiated one (the server 400s anything else on
+// 2025-06-18). future: the answer is 2099-01-01; none: no protocolVersion at all (client SHOULD disconnect, a hang is
+// a finding). reject: initialize -> -32602 and server/discover -> -32022, both listing only 2099-01-01 (clean error
+// expected). retry: server/discover -> -32022 listing 2025-11-25, initialize works (2026-07-28 clients retry with it).
+type VEvent = { method: string | null; protocolVersion?: string; metaVersion?: string; http?: string; pv?: string | null; sid?: string | null };
+async function runVersion(clientName: string, make: (env: Record<string, string>, target?: Target) => Promise<Client>, capMs: number): Promise<Result> {
+    const { spawn } = await import('node:child_process');
+    const dir = mkdtempSync(path.join(tmpdir(), 'seams-'));
+    const base = { client: clientName, clientVersion: 'unknown', scenario: 'version', transport: 'stdio' as const };
+    const t0 = Date.now();
+    const cap = Math.min(capMs, 20_000);
+    const cases: [string, Record<string, string>][] = [
+        ['v0618', { VERSION_MODE: 'old', OLD_PROTOCOL: '2025-06-18' }],
+        ['v0326', { VERSION_MODE: 'old', OLD_PROTOCOL: '2025-03-26' }],
+        ['future', { VERSION_MODE: 'future' }],
+        ['none', { VERSION_MODE: 'none' }],
+        ['reject', { VERSION_MODE: 'reject' }],
+        ['retry', { VERSION_MODE: 'retry' }]
+    ];
+    const saved = { ...SERVER };
+    const res: Record<string, string> = {};
+    const detail: Record<string, unknown> = {};
+    let http = true;
+    try {
+        Object.assign(SERVER, { command: 'python3', args: [path.join(ROOT, 'server/old_server.py')] });
+        for (const [name, env] of cases)
+            for (const t of ['stdio', 'http'] as const) {
+                if (t === 'http' && !http) continue;
+                const log = path.join(dir, `${name}-${t}.log`);
+                let server: import('node:child_process').ChildProcess | undefined;
+                let target: Target | undefined;
+                if (t === 'http') {
+                    const port = 45000 + (process.pid % 2000);
+                    server = await new Promise((resolve, reject) => {
+                        const p = spawn('python3', [path.join(ROOT, 'server/old_server.py'), '--http', String(port)], { stdio: ['ignore', 'ignore', 'pipe'], detached: true, env: { ...process.env, ...env, SEAMS_EVENT_LOG: log } });
+                        p.stderr!.on('data', d => String(d).includes('listening') && resolve(p));
+                        p.on('exit', code => reject(new Error(`old_server exited with code ${code}`)));
+                    });
+                    target = { url: `http://127.0.0.1:${port}/mcp` };
+                }
+                try {
+                    const connecting = make({ ...env, SEAMS_EVENT_LOG: log }, target);
+                    const connect = await settle(connecting, cap);
+                    let label: string;
+                    if (connect.state === 'pending') (connecting.then(c => c.close(), () => {}), (label = 'CONNECT HANGS'));
+                    else if (connect.state === 'rejected') label = `connect fails: ${connect.error.replace(/\s+/g, ' ').slice(0, 100)}`;
+                    else {
+                        const client = connect.value as Client;
+                        base.clientVersion = client.version;
+                        if (t === 'http' && client.unsupported?.includes('session')) {
+                            http = false;
+                            await client.close().catch(() => {});
+                            continue;
+                        }
+                        // Some adapters throw synchronously when the tool never loaded (mastra, genkit).
+                        const r = await settle(Promise.resolve().then(() => client.call('weather', { city: 'Oslo' })), cap);
+                        label = r.state === 'resolved' && /weather in Oslo: sunny/.test(JSON.stringify(r.value)) ? 'works' : r.state === 'pending' ? 'CALL HANGS' : `call fails: ${(r.state === 'rejected' ? r.error : JSON.stringify(r.value ?? null)).replace(/\s+/g, ' ').slice(0, 100)}`;
+                        await settle(client.close(), 10_000);
+                    }
+                    const ev: VEvent[] = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+                    const asked = [...new Set(ev.filter(e => e.method === 'initialize').map(e => e.protocolVersion))].join(',');
+                    const tags = [`asked ${asked || 'no initialize'}`];
+                    if (ev.some(e => e.method === 'server/discover')) tags.push(`discover ${ev.find(e => e.method === 'server/discover')!.metaVersion ?? ''}`.trim());
+                    // Header on every request after initialize (MUST on 2025-06-18+), and which values.
+                    const later = ev.filter(e => e.http === 'POST' && e.method !== 'initialize' && e.method !== 'server/discover' && e.sid);
+                    if (t === 'http' && later.length) tags.push(`header ${[...new Set(later.map(e => e.pv ?? 'none'))].join(',')} on ${later.length}`);
+                    res[`${name}/${t}`] = `${label} (${tags.join('; ')})`;
+                    detail[`${name}/${t}`] = ev.slice(0, 30);
+                } finally {
+                    if (server) await new Promise(r => (server!.once('exit', r), process.kill(-server!.pid!, 'SIGKILL'))).catch(() => {});
+                }
+            }
+    } finally {
+        Object.assign(SERVER, saved);
+    }
+    const outcome = Object.entries(res).map(([k, v]) => `${k}: ${v}`).join('; ');
+    return { ...base, outcome, durationMs: Date.now() - t0, detail };
 }
 
 // elicit2 scenario: what every adapter's elicitation handler answers. The server's elicit_case tool puts
@@ -1763,6 +1844,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
     if (scenario === 'session') return runSession(clientName, make, capMs);
     if (scenario === 'oldserver') return runOldServer(clientName, make, capMs);
+    if (scenario === 'version') return runVersion(clientName, make, capMs);
     if (scenario === 'httptransport') return runHttpTransport(clientName, make, capMs);
     if (scenario === 'stdiotransport') return runStdioTransport(clientName, make, capMs);
     // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.

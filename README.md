@@ -84,6 +84,7 @@ Same MCP server, same scenario, default client settings unless noted.
 | Result with a content block type from a newer spec, next to normal text | whole result rejected (`Invalid tools/call result`) | whole result rejected | whole result rejected | model gets an error instead of the text | | whole result rejected ("Unexpected response type") |
 | Server asks the user mid-call (elicitation), client has no handler | refused at once, no hang | refused at once, no hang | refused at once, no hang | refused at once, no hang | | declined at once (form request and `inputRequired`); an endless `inputRequired` loop stops after 10 rounds |
 | Old server: answers `initialize` with 2024-11-05 or 2025-03-26, no `server/discover` | works (probes discover, falls back) | works (probes discover, falls back) | works | works | | |
+| Server answers `initialize` with a version nobody offered (2099-01-01), with no version, or rejects it (-32602 / -32022) | refuses with a clear error in all three | refuses with a clear error in all three | refuses with a clear error in all three | unknown version: carries on and sends 2099-01-01 in `_meta` and `MCP-Protocol-Version` (rmcp); no version or rejected: extension not loaded | | |
 
 Empty cells: not run yet.
 
