@@ -165,6 +165,12 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const extra = { 'tools.list': c.toolsList, 'resources.list': () => c.call('list_resources', { extension_name: name }), 'resources.read': (uri?: string) => c.call('read_resource', { uri, extension_name: name }) };
         return { ...c, extra, unsupported: ['cancel'] };
     },
+    // Claude Agent SDK plays against a fake Anthropic Messages endpoint (adapters/claude-agent-sdk.ts). Cancel is query.interrupt().
+    'claude-agent-sdk': async (env, target) => {
+        const { claudeAgentClient } = await import('../adapters/claude-agent-sdk.ts');
+        const server = target?.url ? { type: 'http', url: target.url } : { type: 'stdio', ...SERVER, env: { ...process.env, ...env } };
+        return claudeAgentClient(server, env, versionOf('@anthropic-ai/claude-agent-sdk'), env.SEAMS_ELICIT ? elicitAnswer : undefined);
+    },
     // LiteLLM proxy as an MCP gateway in front of the stdio server (adapters/litellm.ts). Stdio scenarios only.
     litellm: async (env, target) => {
         if (target?.url) return { version: 'n/a', call: async () => null, close: async () => {}, unsupported: ['session'] };
