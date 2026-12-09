@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -129,12 +130,30 @@ func logHandler() func(context.Context, *mcp.LoggingMessageRequest) {
 	}
 }
 
+type headerRT map[string]string
+
+func (h headerRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	for k, v := range h {
+		req.Header.Set(k, v)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
 func main() {
 	ctx := context.Background()
 	var transport mcp.Transport
-	var target struct{ URL string }
+	var target struct {
+		URL     string
+		Headers map[string]string
+	}
 	if json.Unmarshal([]byte(os.Args[1]), &target) == nil && target.URL != "" {
-		transport = &mcp.StreamableClientTransport{Endpoint: target.URL}
+		t := &mcp.StreamableClientTransport{Endpoint: target.URL}
+		// auth401: static headers through the transport's HTTPClient, the go-sdk's way to add them.
+		if len(target.Headers) > 0 {
+			t.HTTPClient = &http.Client{Transport: headerRT(target.Headers)}
+		}
+		transport = t
 	} else {
 		var cmdLine []string
 		if err := json.Unmarshal([]byte(os.Args[1]), &cmdLine); err != nil {

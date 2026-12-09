@@ -19,6 +19,14 @@ env = dict(os.environ)
 TIMEOUT = float(os.environ["SEAMS_TIMEOUT_MS"]) / 1000 if os.environ.get("SEAMS_TIMEOUT_MS") else None
 
 
+# auth401: static HTTP headers ({"url": ..., "headers": {...}}), passed the way each framework takes them.
+HEADERS = server_cmd.get("headers") if isinstance(server_cmd, dict) else None
+
+
+def hdr(key="headers"):
+    return {key: HEADERS} if HEADERS else {}
+
+
 def opt(key, value=None):
     return {key: TIMEOUT if value is None else value} if TIMEOUT else {}
 
@@ -294,7 +302,7 @@ async def open_pydantic_ai():
         if LOG_LEVEL:
             roots_kw["log_level"] = LOG_LEVEL
     if isinstance(server_cmd, dict):
-        toolset = MCPToolset(server_cmd["url"], message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}), **roots_kw)
+        toolset = MCPToolset(server_cmd["url"], **hdr(), message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}), **roots_kw)
     else:
         toolset = MCPToolset(StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True), message_handler=subs.handler, **opt("read_timeout"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}), **roots_kw)
     await toolset.__aenter__()
@@ -333,7 +341,7 @@ async def open_openai_agents():
 
     subs = Subs()
     if isinstance(server_cmd, dict):
-        server = MCPServerStreamableHttp({"url": server_cmd["url"]}, name="lab", message_handler=subs.handler, **opt("client_session_timeout_seconds"))
+        server = MCPServerStreamableHttp({"url": server_cmd["url"], **hdr()}, name="lab", message_handler=subs.handler, **opt("client_session_timeout_seconds"))
     else:
         server = MCPServerStdio({"command": server_cmd[0], "args": server_cmd[1:], "env": env}, name="lab", message_handler=subs.handler, **opt("client_session_timeout_seconds"))
     await server.connect()
@@ -400,7 +408,7 @@ async def open_adk():
 
     if isinstance(server_cmd, dict):
         # Over HTTP ADK uses sse_read_timeout as the session read timeout; "timeout" only bounds connecting.
-        params = StreamableHTTPConnectionParams(url=server_cmd["url"], **opt("sse_read_timeout"))
+        params = StreamableHTTPConnectionParams(url=server_cmd["url"], **hdr(), **opt("sse_read_timeout"))
     else:
         # ADK uses this as the stdio session read timeout too (5 s by default).
         params = StdioConnectionParams(server_params=StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env), **opt("timeout"))
@@ -461,7 +469,7 @@ async def open_crewai():
     from crewai.mcp.transports.stdio import StdioTransport
 
     if isinstance(server_cmd, dict):
-        transport = HTTPTransport(url=server_cmd["url"])
+        transport = HTTPTransport(url=server_cmd["url"], **hdr())
     else:
         transport = StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env)
     client = MCPClient(transport, **opt("execution_timeout", int(TIMEOUT or 0)))
@@ -479,7 +487,7 @@ async def open_llamaindex():
     from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
 
     if isinstance(server_cmd, dict):
-        client = BasicMCPClient(server_cmd["url"], **opt("timeout"), **({"sampling_callback": sample_callback} if SAMPLING else {}))
+        client = BasicMCPClient(server_cmd["url"], **hdr(), **opt("timeout"), **({"sampling_callback": sample_callback} if SAMPLING else {}))
     else:
         client = BasicMCPClient(server_cmd[0], args=server_cmd[1:], env=env, **opt("timeout"), **({"sampling_callback": sample_callback} if SAMPLING else {}))
     tools = {t.metadata.name: t for t in await McpToolSpec(client=client).to_tool_list_async()}
@@ -522,7 +530,7 @@ async def open_smolagents():
     from smolagents import MCPClient
 
     if isinstance(server_cmd, dict):
-        params = {"url": server_cmd["url"], "transport": "streamable-http"}
+        params = {"url": server_cmd["url"], "transport": "streamable-http", **hdr()}
     else:
         params = StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env)
     client = MCPClient(params, structured_output=False, **opt("adapter_kwargs", {"client_session_timeout_seconds": TIMEOUT}))
@@ -542,7 +550,7 @@ async def open_agno():
     from agno.tools.mcp import MCPTools
 
     if isinstance(server_cmd, dict):
-        tools = MCPTools(url=server_cmd["url"], transport="streamable-http", **opt("timeout_seconds"))
+        tools = MCPTools(url=server_cmd["url"], transport="streamable-http", **hdr(), **opt("timeout_seconds"))
     else:
         tools = MCPTools(command=" ".join(server_cmd), env=env, **opt("timeout_seconds"))
     await tools.connect()
@@ -603,7 +611,7 @@ async def open_semantic_kernel():
         if LOG_LEVEL:
             pylogging.getLogger("semantic_kernel.connectors.mcp").setLevel({"warning": pylogging.WARNING, "error": pylogging.ERROR}.get(LOG_LEVEL, pylogging.INFO))
     if isinstance(server_cmd, dict):
-        plugin = http_cls(name="lab", url=server_cmd["url"], **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
+        plugin = http_cls(name="lab", url=server_cmd["url"], **hdr(), **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
     else:
         plugin = stdio_cls(name="lab", command=server_cmd[0], args=server_cmd[1:], env=env, **opt("request_timeout", int(TIMEOUT or 0)), **sk_kw)
     await plugin.connect()
@@ -641,7 +649,7 @@ async def open_haystack():
     from haystack_integrations.tools.mcp import MCPToolset, StdioServerInfo, StreamableHttpServerInfo
 
     if isinstance(server_cmd, dict):
-        info = StreamableHttpServerInfo(url=server_cmd["url"])
+        info = StreamableHttpServerInfo(url=server_cmd["url"], **hdr())
     else:
         info = StdioServerInfo(command=server_cmd[0], args=server_cmd[1:], env=env)
     toolset = await asyncio.to_thread(lambda: MCPToolset(info, eager_connect=True, **opt("invocation_timeout")))
@@ -667,7 +675,7 @@ async def open_openhands():
     from openhands.sdk.mcp.tool import MCPToolAction
 
     if isinstance(server_cmd, dict):
-        server = MCPServer(url=server_cmd["url"], transport="http", **opt("timeout", (TIMEOUT or 0) * 1000))
+        server = MCPServer(url=server_cmd["url"], transport="http", **hdr(), **opt("timeout", (TIMEOUT or 0) * 1000))
     else:
         # The value goes as is to fastmcp's MCPConfig, where "timeout" is in milliseconds.
         server = MCPServer(command=server_cmd[0], args=server_cmd[1:], env=env, **opt("timeout", (TIMEOUT or 0) * 1000))
@@ -693,7 +701,7 @@ async def open_strands():
     from strands.tools.mcp import MCPClient
 
     if isinstance(server_cmd, dict):
-        client = MCPClient(url=server_cmd["url"], auto_reconnect=os.environ.get("SEAMS_STRANDS_RECONNECT") == "1", **({"elicitation_callback": elicit_callback} if ELICIT else {}))
+        client = MCPClient(url=server_cmd["url"], **hdr(), auto_reconnect=os.environ.get("SEAMS_STRANDS_RECONNECT") == "1", **({"elicitation_callback": elicit_callback} if ELICIT else {}))
     else:
         params = StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env)
         client = MCPClient(lambda: stdio_client(params), **({"elicitation_callback": elicit_callback} if ELICIT else {}))
@@ -728,7 +736,7 @@ async def open_camel():
     from camel.utils.mcp_client import create_mcp_client
 
     if isinstance(server_cmd, dict):
-        config = {"url": server_cmd["url"]}
+        config = {"url": server_cmd["url"], **hdr()}
     else:
         config = {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
     client = create_mcp_client(config, **opt("timeout"))
@@ -749,10 +757,10 @@ async def open_langchain_py():
 
     warnings.filterwarnings("ignore")
     from fastmcp import Client
-    from fastmcp.client.transports import StdioTransport
+    from fastmcp.client.transports import StdioTransport, StreamableHttpTransport
     from langchain.mcp import MCPAdapter
 
-    target = server_cmd["url"] if isinstance(server_cmd, dict) else StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True)
+    target = (StreamableHttpTransport(server_cmd["url"], headers=HEADERS) if HEADERS else server_cmd["url"]) if isinstance(server_cmd, dict) else StdioTransport(command=server_cmd[0], args=server_cmd[1:], env=env, keep_alive=True)
     # elicit2: a FastMCP Client with its own elicitation_handler, which MCPAdapter honors (SEAMS_ELICIT_LC=legacy);
     # by default the adapter answers with a LangGraph interrupt, driven in call() below.
     own = ELICIT and os.environ.get("SEAMS_ELICIT_LC") == "legacy"
@@ -817,7 +825,7 @@ async def open_mcp_use():
     from mcp_use import MCPClient
     from mcp_use.agents.adapters import LangChainAdapter
 
-    lab = {"url": server_cmd["url"]} if isinstance(server_cmd, dict) else {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
+    lab = {"url": server_cmd["url"], **hdr()} if isinstance(server_cmd, dict) else {"command": server_cmd[0], "args": server_cmd[1:], "env": env}
     subs = Subs()
     # roots: MCPClient(roots=[Root]); connector.set_roots changes them and sends roots/list_changed.
     client = MCPClient.from_dict({"mcpServers": {"lab": lab}}, message_handler=subs.handler, **({"elicitation_callback": elicit_callback} if ELICIT else {}), **({"roots": mcp_roots()} if root_uris else {}), **({"sampling_callback": sample_callback} if SAMPLING else {}), **({"logging_callback": log_callback} if LOGGING else {}))
@@ -862,7 +870,7 @@ async def open_agentscope():
     from agentscope.message import ToolResultState
 
     if isinstance(server_cmd, dict):
-        config = HttpMCPConfig(url=server_cmd["url"])
+        config = HttpMCPConfig(url=server_cmd["url"], **hdr())
     else:
         config = StdioMCPConfig(command=server_cmd[0], args=server_cmd[1:], env=env)
     client = MCPClient(name="lab", is_stateful=True, mcp_config=config, **opt("execution_timeout"))

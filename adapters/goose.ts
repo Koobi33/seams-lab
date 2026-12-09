@@ -10,7 +10,7 @@ import path from 'node:path';
 type Pending = { id: string; name: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: Error) => void };
 
 // extension: goose CLI flags for the extension; defaults to the stdio server command.
-export async function gooseClient(goose: string, serverCmd: string[], env: Record<string, string>, extension?: string[]) {
+export async function gooseClient(goose: string, serverCmd: string[], env: Record<string, string>, extension?: string[], headers?: Record<string, string>) {
     const queue: Pending[] = [];
     const inFlight = new Map<string, Pending>();
     let waiting: ServerResponse | null = null;
@@ -82,12 +82,13 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
 
     const root = mkdtempSync(path.join(tmpdir(), 'seams-goose-'));
     // timeoutcancel scenario: --with-extension and --with-streamable-http-extension fix the timeout at 300 s, so the extension goes in the profile with its own timeout.
-    const timeoutS = env.SEAMS_TIMEOUT_MS ? Math.max(1, Math.round(Number(env.SEAMS_TIMEOUT_MS) / 1000)) : 0;
+    // auth401: static headers (the extension's "headers" key) also need the profile; goose's default timeout is 300 s.
+    const timeoutS = env.SEAMS_TIMEOUT_MS ? Math.max(1, Math.round(Number(env.SEAMS_TIMEOUT_MS) / 1000)) : headers ? 300 : 0;
     if (timeoutS) {
         mkdirSync(path.join(root, 'config'), { recursive: true });
         const url = extension?.[0] === '--with-streamable-http-extension' ? extension[1] : undefined;
         const ext = url
-            ? { enabled: true, type: 'streamable_http', name: 'lab', uri: url, timeout: timeoutS, description: 'seams-lab' }
+            ? { enabled: true, type: 'streamable_http', name: 'lab', uri: url, timeout: timeoutS, description: 'seams-lab', ...(headers && { headers }) }
             : { enabled: true, type: 'stdio', name: 'lab', cmd: serverCmd[0], args: serverCmd.slice(1), envs: env, timeout: timeoutS, description: 'seams-lab' };
         writeFileSync(path.join(root, 'config/config.yaml'), `extensions:\n  lab: ${JSON.stringify(ext)}\n`);
     }

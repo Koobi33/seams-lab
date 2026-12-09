@@ -149,7 +149,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
     }
     let client = Arc::new(match target["url"].as_str() {
-        Some(url) => connect!(StreamableHttpClientTransport::from_uri(url.to_string())),
+        Some(url) => {
+            let mut cfg = rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(url.to_string());
+            // auth401: a static bearer token goes through rmcp's auth_header (the token without "Bearer ").
+            if let Some(token) = target["headers"]["Authorization"].as_str().and_then(|h| h.strip_prefix("Bearer ")) {
+                cfg = cfg.auth_header(token);
+            }
+            connect!(StreamableHttpClientTransport::from_config(cfg))
+        }
         None => {
             let cmd_line: Vec<String> = serde_json::from_value(target)?;
             let mut cmd = Command::new(&cmd_line[0]);

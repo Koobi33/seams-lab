@@ -881,7 +881,33 @@ if (args.includes('--http')) {
         });
         return new Response(res.body.pipeThrough(pipe), res);
     };
-    serve({ fetch: req => (new URL(req.url).pathname === '/mcp' ? route(req) : new Response('not found', { status: 404 })), port, hostname: '127.0.0.1' }, () =>
+    // auth401 (SEAMS_AUTH=1): /mcp needs "Authorization: Bearer lab-token". POST /seams/auth?mode=401 revokes it (every
+    // /mcp request gets 401), mode=403 answers tools/call with insufficient_scope, mode=ok restores it. Every request is
+    // logged as "auth <METHOD> <path> <rpc method> authz=<valid|other|none> -> <status>". The PRM names an authorization
+    // server with no metadata, so a client that tries an OAuth flow stops at discovery (no browser).
+    let authMode = 'ok';
+    const origin = `http://127.0.0.1:${port}`;
+    const prm = `${origin}/.well-known/oauth-protected-resource`;
+    const authed = async (req: Request) => {
+        const { pathname, searchParams } = new URL(req.url);
+        if (pathname === '/seams/auth') return ((authMode = searchParams.get('mode') ?? 'ok'), new Response(authMode));
+        const body = req.method === 'POST' ? await req.clone().text() : '';
+        const rpc = req.method === 'POST' ? (body.match(/"method"\s*:\s*"([^"]+)"/)?.[1] ?? `response:${body.slice(0, 80)}`) : '-';
+        const authz = req.headers.get('authorization');
+        const deny = (status: number, challenge: string, error: string) => new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json', 'www-authenticate': challenge } });
+        const res = pathname.startsWith('/.well-known/oauth-protected-resource')
+            ? Response.json({ resource: `${origin}/mcp`, authorization_servers: [`${origin}/as`], scopes_supported: ['tools:read', 'tools:write'], bearer_methods_supported: ['header'] })
+            : pathname !== '/mcp'
+              ? new Response('not found', { status: 404 })
+              : authMode === '401' || authz !== 'Bearer lab-token'
+                ? deny(401, `Bearer error="invalid_token", resource_metadata="${prm}"`, 'invalid_token')
+                : authMode === '403' && rpc === 'tools/call'
+                  ? deny(403, `Bearer error="insufficient_scope", scope="tools:write", resource_metadata="${prm}"`, 'insufficient_scope')
+                  : await route(req);
+        event(`auth ${req.method} ${pathname} ${rpc} authz=${!authz ? 'none' : authz === 'Bearer lab-token' ? 'valid' : 'other'} -> ${res.status}`);
+        return res;
+    };
+    serve({ fetch: req => (process.env.SEAMS_AUTH === '1' ? authed(req) : new URL(req.url).pathname === '/mcp' ? route(req) : new Response('not found', { status: 404 })), port, hostname: '127.0.0.1' }, () =>
         console.error(`[server] listening on http://127.0.0.1:${port}/mcp${stateful ? ' (stateful 2025 sessions)' : ''}`)
     );
 } else {

@@ -146,10 +146,11 @@ const pyFor = (name: string) => {
     return process.env.SEAMS_PY ?? (own && existsSync(own) ? own : PY);
 };
 const pyDriver = (name: string) => (env: Record<string, string>, target?: Target) =>
-    driverClient(pyFor(name), [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env);
+    driverClient(pyFor(name), [path.join(ROOT, 'adapters/py_driver.py'), name, JSON.stringify(target?.url ? target : [SERVER.command, ...SERVER.args])], env);
 
 // A factory gets the env for the stdio server and, for HTTP scenarios, the server URL instead.
-export type Target = { url?: string };
+// auth401: headers are static HTTP headers the adapter passes the way its framework takes them.
+export type Target = { url?: string; headers?: Record<string, string> };
 export const CLIENTS: Record<string, (env: Record<string, string>, target?: Target) => Promise<Client>> = {
     // Build once: cargo build --release --manifest-path adapters/rmcp-driver/Cargo.toml
     // goose plays against a fake OpenAI-compatible model (adapters/goose.ts). SEAMS_GOOSE overrides the binary.
@@ -158,7 +159,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const sibling = path.resolve(ROOT, '../aaif-goose__goose/target/release/goose');
         const bin = process.env.SEAMS_GOOSE ?? (existsSync(sibling) ? sibling : 'goose');
         const ext = target?.url ? ['--with-streamable-http-extension', target.url] : undefined;
-        const c = await gooseClient(bin, [SERVER.command, ...SERVER.args], env, ext);
+        const c = await gooseClient(bin, [SERVER.command, ...SERVER.args], env, ext, target?.headers);
         // The agent's own resource tools (extensionmanager list_resources/read_resource). Prompts are CLI slash commands only.
         // goose names a --with-streamable-http-extension after its URL (127.0.0.1:3333/mcp -> 127_0_0_1_3333_mcp).
         const name = target?.url ? (({ host, pathname }) => `${host}${pathname}`.replace(/[^A-Za-z0-9]+/g, '_'))(new URL(target.url)) : 'lab';
@@ -168,7 +169,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     // Claude Agent SDK plays against a fake Anthropic Messages endpoint (adapters/claude-agent-sdk.ts). Cancel is query.interrupt().
     'claude-agent-sdk': async (env, target) => {
         const { claudeAgentClient } = await import('../adapters/claude-agent-sdk.ts');
-        const server = target?.url ? { type: 'http', url: target.url } : { type: 'stdio', ...SERVER, env: { ...process.env, ...env } };
+        const server = target?.url ? { type: 'http', url: target.url, headers: target.headers } : { type: 'stdio', ...SERVER, env: { ...process.env, ...env } };
         return claudeAgentClient(server, env, versionOf('@anthropic-ai/claude-agent-sdk'), env.SEAMS_ELICIT ? elicitAnswer : undefined);
     },
     // LiteLLM proxy as an MCP gateway in front of the stdio server (adapters/litellm.ts). Stdio scenarios only.
@@ -179,10 +180,10 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const version = execFileSync(path.join(ROOT, '.venv-litellm/bin/python'), ['-c', 'import importlib.metadata as m; print(m.version("litellm"))']).toString().trim();
         return litellmClient(ROOT, [SERVER.command, ...SERVER.args], env, version, elicitAnswer as never);
     },
-    rmcp: (env, target) => driverClient(process.env.SEAMS_RMCP_DRIVER ?? path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
+    rmcp: (env, target) => driverClient(process.env.SEAMS_RMCP_DRIVER ?? path.join(ROOT, 'adapters/rmcp-driver/target/release/rmcp-driver'), [JSON.stringify(target?.url ? target : [SERVER.command, ...SERVER.args])], env),
     // Official Go SDK client. Build once: cd adapters/go-driver && go build -o go-driver .
     // SEAMS_GO_DRIVER: a driver built against another go-sdk checkout (go mod edit -replace).
-    'go-sdk': (env, target) => driverClient(process.env.SEAMS_GO_DRIVER ?? path.join(ROOT, 'adapters/go-driver/go-driver'), [JSON.stringify(target?.url ? { url: target.url } : [SERVER.command, ...SERVER.args])], env),
+    'go-sdk': (env, target) => driverClient(process.env.SEAMS_GO_DRIVER ?? path.join(ROOT, 'adapters/go-driver/go-driver'), [JSON.stringify(target?.url ? target : [SERVER.command, ...SERVER.args])], env),
     'pydantic-ai': pyDriver('pydantic-ai'),
     'openai-agents': pyDriver('openai-agents'),
     crewai: pyDriver('crewai'),
@@ -204,7 +205,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         process.env.MCP_USE_ANONYMIZED_TELEMETRY = 'false';
         const { MCPClient } = await import('@mcp-use/client');
         // roots: the server entry's "roots" list; session.setRoots changes it and notifies. sampling: onSampling.
-        const lab = { ...(target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }), ...(env.SEAMS_ELICIT && { onElicitation: elicitAnswer }), ...(env.SEAMS_SAMPLING && { onSampling: sampleAnswer }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
+        const lab = { ...(target?.url ? { url: target.url, headers: target.headers } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }), ...(env.SEAMS_ELICIT && { onElicitation: elicitAnswer }), ...(env.SEAMS_SAMPLING && { onSampling: sampleAnswer }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
         const client = MCPClient.fromDict({ mcpServers: { lab } });
         const session = await client.createSession('lab');
         const known = new Set(session.connector.tools.map(t => t.name));
@@ -249,7 +250,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const stdio = await import('@ai-sdk/mcp/mcp-stdio');
         // 1.x only exports the Experimental_ name.
         const StdioMCPTransport = (stdio as Record<string, unknown>).StdioMCPTransport as typeof stdio.Experimental_StdioMCPTransport ?? stdio.Experimental_StdioMCPTransport;
-        const mcp = await createMCPClient({ ...(env.SEAMS_ELICIT && { capabilities: { elicitation: {} } }), transport: target?.url ? { type: 'http', url: target.url } : new StdioMCPTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }) });
+        const mcp = await createMCPClient({ ...(env.SEAMS_ELICIT && { capabilities: { elicitation: {} } }), transport: target?.url ? { type: 'http', url: target.url, headers: target.headers } : new StdioMCPTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }) });
         // elicit2: the documented pair, capabilities.elicitation plus onElicitationRequest.
         if (env.SEAMS_ELICIT) {
             const { ElicitationRequestSchema } = await import('@ai-sdk/mcp');
@@ -279,7 +280,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     },
     langchain: async (env, target) => {
         const { MultiServerMCPClient } = await import('@langchain/mcp-adapters');
-        const lab = target?.url ? { transport: 'http' as const, url: target.url } : { transport: 'stdio' as const, ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' as const };
+        const lab = target?.url ? { transport: 'http' as const, url: target.url, headers: target.headers } : { transport: 'stdio' as const, ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' as const };
         // maxtimeout: onProgress is the only progress option; it adds a progressToken.
         // subscribe: resourceSubscriptions is connection config (subscribed at connect, no unsubscribe API).
         const events: SubEvent[] = [];
@@ -343,7 +344,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         // logging: the server entry's logger (server messages carry "[MCP SERVER LOG]"); serverLogLevel is the
         // per-request opt-in level (default info). Mastra has no setLevel and no completion API.
         const mastraEvents: SubEvent[] = [];
-        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url) } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }), ...(env.SEAMS_ELICIT && { inputRequests: ({ params }: { params: never }) => elicitAnswer(params) }), ...(env.SEAMS_LOGGING && { logger: (m: { message: string; level: string; details?: { logger?: string; data?: unknown } }) => /\[MCP SERVER LOG\]/.test(m.message) && void mastraEvents.push({ kind: 'log', level: m.level, logger: m.details?.logger, data: m.details?.data }) }), ...(env.SEAMS_LOG_LEVEL && { serverLogLevel: env.SEAMS_LOG_LEVEL }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url), requestInit: { headers: target.headers } } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }), ...(env.SEAMS_ELICIT && { inputRequests: ({ params }: { params: never }) => elicitAnswer(params) }), ...(env.SEAMS_LOGGING && { logger: (m: { message: string; level: string; details?: { logger?: string; data?: unknown } }) => /\[MCP SERVER LOG\]/.test(m.message) && void mastraEvents.push({ kind: 'log', level: m.level, logger: m.details?.logger, data: m.details?.data }) }), ...(env.SEAMS_LOG_LEVEL && { serverLogLevel: env.SEAMS_LOG_LEVEL }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
         return {
             version: versionOf('@mastra/mcp'),
@@ -377,7 +378,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         setGenkitRuntimeConfig({ jsonSchemaMode: 'interpret' });
         const ai = genkit({});
         // roots: mcpServer.roots; updateRoots changes them and sends roots/list_changed.
-        const server = { ...(target?.url ? { url: target.url } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
+        const server = { ...(target?.url ? { url: target.url, requestInit: { headers: target.headers } } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
         const mcp = createMcpClient({ name: 'lab', mcpServer: server });
         await mcp.ready();
         // What generate() runs for a tool request: the tool action named "lab/<tool>".
@@ -416,7 +417,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const { InMemoryMcpManager, createDefaultMcpServerClientFactory } = await import(process.env.SEAMS_CLINE_CORE ?? '@cline/core');
         const manager = new InMemoryMcpManager({ clientFactory: createDefaultMcpServerClientFactory() });
         const transport = target?.url
-            ? { type: 'streamableHttp' as const, url: target.url }
+            ? { type: 'streamableHttp' as const, url: target.url, headers: target.headers }
             : { type: 'stdio' as const, command: SERVER.command, args: SERVER.args, env: { ...process.env, ...env } as Record<string, string> };
         await manager.registerServer({ name: 'lab', transport, ...(env.SEAMS_TIMEOUT_MS && { timeoutSeconds: Number(env.SEAMS_TIMEOUT_MS) / 1000 }) });
         await manager.listTools('lab');
@@ -433,7 +434,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         // Gemini CLI's own MCP path: connectToMcpServer + discoverTools, then the tool invocation the CLI runs.
         const core: any = await import('@google/gemini-cli-core');
         const cfg = target?.url
-            ? new core.MCPServerConfig(undefined, undefined, undefined, undefined, undefined, target.url)
+            ? new core.MCPServerConfig(undefined, undefined, undefined, undefined, undefined, target.url, target.headers)
             : new core.MCPServerConfig(SERVER.command, SERVER.args, { ...process.env, ...env } as Record<string, string>);
         if (env.SEAMS_TIMEOUT_MS) cfg.timeout = Number(env.SEAMS_TIMEOUT_MS); // the "timeout" key of an mcpServers entry
         const ctx = { sanitizationConfig: {}, emitMcpDiagnostic: () => {}, isTrustedFolder: () => true };
@@ -486,7 +487,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         if (roots) client.setRequestHandler('roots/list', () => ({ roots: roots!.map(({ uri, name }) => ({ uri, name })) }));
         if (target?.url) {
             const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
-            await client.connect(new StreamableHTTPClientTransport(new URL(target.url)));
+            await client.connect(new StreamableHTTPClientTransport(new URL(target.url), { requestInit: { headers: target.headers } }));
         } else await client.connect(new StdioClientTransport({ ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }));
         // subscribe: resources/subscribe on a 2025-era connection, a subscriptions/listen stream on 2026-07-28.
         const events: SubEvent[] = [];
@@ -572,6 +573,79 @@ async function runSession(clientName: string, make: (env: Record<string, string>
     } finally {
         await client.close().catch(() => {});
         await stop(server).catch(() => {});
+    }
+}
+
+// Scenario "auth401" (not nightly): authorization failures over Streamable HTTP (basic/authorization, 2025-11-25)
+// against server/server.ts --stateful with SEAMS_AUTH=1. The adapter passes "Authorization: Bearer lab-token" as a
+// static header (Target.headers). a: tools/call with the valid token. b: the server revokes the token (every /mcp
+// request gets 401 + WWW-Authenticate invalid_token with resource_metadata), then restores it: does the same client
+// recover? c: a fresh client, tools/call answered 403 insufficient_scope. For b and c: what the caller sees, the requests
+// the server got during the call (+1 s; more than 3 tools/call = loop) and whether the client fetched the PRM. A static-token
+// client that only surfaces the error is fine; a hang, a loop, a swallowed result or an error with no hint of the
+// HTTP status is a finding.
+async function runAuth401(clientName: string, make: (env: Record<string, string>, target?: Target) => Promise<Client>): Promise<Result> {
+    const { spawn } = await import('node:child_process');
+    const port = 45000 + (process.pid % 2000);
+    const eventLog = path.join(mkdtempSync(path.join(tmpdir(), 'seams-')), 'events.log');
+    writeFileSync(eventLog, '');
+    const server = await new Promise<import('node:child_process').ChildProcess>((resolve, reject) => {
+        const p = spawn(path.join(ROOT, 'node_modules/.bin/tsx'), [path.join(ROOT, 'server/server.ts'), '--http', '--port', String(port), '--stateful'], { stdio: ['ignore', 'ignore', 'pipe'], detached: true, env: { ...process.env, SEAMS_AUTH: '1', SEAMS_EVENT_LOG: eventLog } });
+        p.stderr!.on('data', d => String(d).includes('listening') && resolve(p));
+        p.on('exit', code => reject(new Error(`auth server exited with code ${code}`)));
+    });
+    const target = { url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: 'Bearer lab-token' } };
+    const setMode = (mode: string) => fetch(`http://127.0.0.1:${port}/seams/auth?mode=${mode}`, { method: 'POST' });
+    const seen = () => readFileSync(eventLog, 'utf8').split('\n').filter(l => l.startsWith('auth '));
+    const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+    const close = (c?: Client) => c && Promise.race([c.close().catch(() => {}), sleep(15_000)]);
+    const base = { client: clientName, clientVersion: 'unknown', scenario: 'auth401', transport: 'http' as const };
+    const t0 = Date.now();
+    const cap = 20_000;
+    // "status shown": the text names 401/403 or Unauthorized/Forbidden; "body only": just the server's error code
+    // (invalid_token, insufficient scope) or the word auth; "no auth hint": nothing that says authorization failed.
+    const hint = (t: string) => (/\b40[13]\b|unauthori[sz]ed|forbidden/i.test(t) ? 'status shown' : /invalid.token|insufficient.scope|auth/i.test(t) ? 'body only' : 'no auth hint');
+    const verdict = (r: Settled) =>
+        r.state === 'pending' ? `hangs (>${cap / 1000} s)` : r.state === 'rejected' ? `rejected, ${hint(r.error)}` : errorShape(r.value) !== 'success' ? `error value, ${hint(JSON.stringify(r.value))}` : 'swallowed as success';
+    // What one call does under a mode, and which requests the server saw while it ran.
+    const phase = async (client: Client, mode: string, city: string) => {
+        await setMode(mode);
+        const n0 = seen().length;
+        const r = await settle(client.call('weather', { city }), cap);
+        await sleep(1000);
+        const lines = seen().slice(n0);
+        const requests = lines.filter(l => / \/mcp /.test(l)).length;
+        const prm = lines.some(l => l.includes('/.well-known/oauth-protected-resource'));
+        const byKind = Object.entries(lines.reduce<Record<string, number>>((m, l) => ((k => ((m[k] = (m[k] ?? 0) + 1), m))(l.split(' authz=')[0].slice(5).replace(/response:.*/, 'response') + ' ' + l.split('-> ')[1])), {})).map(([k, n]) => `${k} x${n}`);
+        // A loop is the call itself retried; a lazy client's reconnect (initialize, tools/list, GET) is not.
+        const calls = lines.filter(l => / \/mcp tools\/call /.test(l)).length;
+        return { verdict: `${verdict(r)}${calls > 3 ? ', loop' : ''}`, requests, calls, prm, byKind, call: r.state === 'rejected' ? { ...r, error: r.error.slice(0, 600) } : r.state === 'resolved' ? { ...r, value: JSON.stringify(r.value).slice(0, 600) } : r };
+    };
+    let first: Client | undefined;
+    let second: Client | undefined;
+    // A client that never sent the token can't take static headers through its adapter.
+    const noHeaders = () => !seen().some(l => l.includes('authz=valid'));
+    try {
+        const made = await settle(make({}, target), 30_000);
+        if (made.state !== 'resolved') return { ...base, outcome: noHeaders() ? 'n/a: no headers' : `CONNECT FAILS: ${made.state === 'rejected' ? made.error.slice(0, 160) : 'pending'}`, durationMs: Date.now() - t0, detail: { made, requests: seen() } };
+        first = made.value as Client;
+        base.clientVersion = first.version;
+        if (first.unsupported?.includes('session')) return { ...base, outcome: 'unsupported (no HTTP)', durationMs: 0, detail: null };
+        const a = await settle(first.call('weather', { city: 'a-valid' }), cap);
+        if (describe(a) !== 'success') return { ...base, outcome: noHeaders() ? 'n/a: no headers' : `a: ${describe(a)}`, durationMs: Date.now() - t0, detail: { a, requests: seen() } };
+        const b = await phase(first, '401', 'b-revoked');
+        await setMode('ok');
+        const after = await settle(first.call('weather', { city: 'b-restored' }), cap);
+        const recovers = describe(after) === 'success' ? 'recovers' : `stays broken: ${describe(after)}`;
+        const madeC = await settle(make({}, target), 30_000);
+        if (madeC.state === 'resolved') second = madeC.value as Client;
+        const c = second ? await phase(second, '403', 'c-scope') : { verdict: `fresh client failed: ${madeC.state}`, requests: 0, calls: 0, prm: false, byKind: [], call: madeC };
+        const fmt = (p: typeof b) => `${p.verdict}, ${p.calls} calls/${p.requests} req, PRM ${p.prm ? 'yes' : 'no'}`;
+        return { ...base, outcome: `a: ok; b: ${fmt(b)}; then ${recovers}; c: ${fmt(c)}`, durationMs: Date.now() - t0, detail: { b, after, c } };
+    } finally {
+        await close(first);
+        await close(second);
+        await new Promise(r => (server.once('exit', r), process.kill(-server.pid!, 'SIGKILL'))).catch(() => {});
     }
 }
 
@@ -1852,6 +1926,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (scenario === 'oldserver') return runOldServer(clientName, make, capMs);
     if (scenario === 'version') return runVersion(clientName, make, capMs);
     if (scenario === 'httptransport') return runHttpTransport(clientName, make, capMs);
+    if (scenario === 'auth401') return runAuth401(clientName, make);
     if (scenario === 'stdiotransport') return runStdioTransport(clientName, make, capMs);
     // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.
     const targetUrl = process.env.SEAMS_TARGET_URL;
