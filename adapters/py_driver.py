@@ -886,7 +886,380 @@ async def open_agentscope():
     return md.version("agentscope"), call, client.close
 
 
+# dupname scenario: two stdio servers that both expose "search" ("from A" / "from B") plus only_a / only_b, wired the
+# way each framework documents multi-server setups, default options. server_cmd is {"dup": {"a": [...], "b": [...]}}.
+# Each dup_<name>(rep) fills rep: version, names (what the model is offered, in order), and returns call(name), the
+# framework's own dispatch for a model tool call with that name.
+DUP = server_cmd.get("dup") if isinstance(server_cmd, dict) else None
+
+
+def text_of(v):
+    for attr in ("content", "text", "raw_output"):
+        if hasattr(v, attr):
+            v = getattr(v, attr)
+            break
+    return str(v)
+
+
+async def dup_pydantic_ai(rep):
+    from fastmcp.client.transports import StdioTransport
+    from pydantic_ai import Agent
+    from pydantic_ai.mcp import MCPToolset
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+    from pydantic_ai.models.function import FunctionModel
+
+    rep["version"] = md.version("pydantic-ai-slim")
+    ts = [MCPToolset(StdioTransport(command=c[0], args=c[1:], env=env)) for c in DUP.values()]
+    want = []
+
+    def model(messages, info):
+        rep.setdefault("names", [t.name for t in info.function_tools])
+        if want:
+            return ModelResponse(parts=[ToolCallPart(want.pop(), {})])
+        ret = [p for m in messages for p in getattr(m, "parts", []) if isinstance(p, ToolReturnPart)]
+        return ModelResponse(parts=[TextPart(str(ret[-1].content) if ret else "none")])
+
+    agent = Agent(FunctionModel(model), toolsets=ts)
+
+    async def call(name):
+        want.append(name)
+        return (await agent.run("go")).output
+
+    await agent.run("list")  # the model's first request shows the tool list (or the toolset raises)
+    return call
+
+
+async def dup_openai_agents(rep):
+    from agents import Agent
+    from agents.mcp import MCPServerStdio
+    from agents.run_context import RunContextWrapper
+    from agents.tool_context import ToolContext
+
+    rep["version"] = md.version("openai-agents")
+    servers = [MCPServerStdio({"command": c[0], "args": c[1:], "env": env}, name=k) for k, c in DUP.items()]
+    for s in servers:
+        await s.connect()
+    tools = await Agent(name="lab", mcp_servers=servers).get_all_tools(RunContextWrapper(None))
+    rep["names"] = [t.name for t in tools]
+
+    async def call(name):
+        t = next(t for t in tools if t.name == name)
+        return await t.on_invoke_tool(ToolContext(context=None, tool_name=name, tool_call_id="c1", tool_arguments="{}"), "{}")
+
+    return call
+
+
+async def dup_adk(rep):
+    from google.adk.agents import LlmAgent
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_response import LlmResponse
+    from google.adk.runners import InMemoryRunner
+    from google.adk.tools.mcp_tool import McpToolset, StdioConnectionParams
+    from google.genai import types
+    from mcp import StdioServerParameters
+
+    rep["version"] = md.version("google-adk")
+    want, got = [], []
+
+    class Scripted(BaseLlm):
+        model: str = "scripted"
+
+        async def generate_content_async(self, llm_request, stream=False):
+            rep.setdefault("names", [fd.name for t in (llm_request.config.tools or []) for fd in (t.function_declarations or [])])
+            rep.setdefault("dispatch_keys", list(llm_request.tools_dict))
+            for part in llm_request.contents[-1].parts or []:
+                if part.function_response:
+                    got.append(part.function_response.response)
+            if want:
+                yield LlmResponse(content=types.Content(role="model", parts=[types.Part(function_call=types.FunctionCall(id="c1", name=want.pop(), args={}))]))
+            else:
+                yield LlmResponse(content=types.Content(role="model", parts=[types.Part(text="done")]))
+
+    ts = [McpToolset(connection_params=StdioConnectionParams(server_params=StdioServerParameters(command=c[0], args=c[1:], env=env))) for c in DUP.values()]
+    runner = InMemoryRunner(agent=LlmAgent(name="lab", model=Scripted(), tools=ts), app_name="seams")
+
+    async def run(text):
+        session = await runner.session_service.create_session(app_name="seams", user_id="u")
+        async for _ in runner.run_async(user_id="u", session_id=session.id, new_message=types.Content(role="user", parts=[types.Part(text=text)])):
+            pass
+
+    async def call(name):
+        want.append(name)
+        got.clear()
+        await run("go")
+        return got[-1] if got else None
+
+    await run("list")
+    return call
+
+
+async def dup_crewai(rep):
+    from crewai import Agent
+    from crewai.mcp import MCPServerStdio
+    from crewai.utilities.agent_utils import convert_tools_to_openai_schema
+
+    rep["version"] = md.version("crewai")
+    # SEAMS_DUP_SAME_CMD=1: the same command and args for both servers, only env differs (two accounts of one server).
+    if os.environ.get("SEAMS_DUP_SAME_CMD") == "1":
+        servers = [MCPServerStdio(command=c[2], args=[c[3], os.path.relpath(c[4])], env={**env, "SEAMS_DUP": k}) for k, c in DUP.items()]
+    else:
+        servers = [MCPServerStdio(command=c[0], args=c[1:], env=env) for c in DUP.values()]
+    agent = Agent(role="r", goal="g", backstory="b", llm="gpt-4o", mcps=servers)
+    tools = agent.get_mcp_tools(agent.mcps)
+    rep["listed_by_client"] = [t.name for t in tools]
+    # The function-calling schema the LLM gets, and the name -> tool map its calls go through.
+    schemas, functions, _ = convert_tools_to_openai_schema(tools)
+    rep["names"] = [s["function"]["name"] for s in schemas]
+    rep["descriptions"] = [s["function"]["description"][:80] for s in schemas]
+    # Long names are cut to 64 chars plus a hash, which can drop the tool name: pick the search tools by MCP name.
+    rep["search_names"] = [s["function"]["name"] for s, t in zip(schemas, tools) if t.name.endswith("search")]
+
+    async def call(name):
+        return await asyncio.to_thread(functions[name])
+
+    return call
+
+
+async def dup_llamaindex(rep):
+    from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
+
+    rep["version"] = md.version("llama-index-tools-mcp")
+    tools = []
+    for c in DUP.values():
+        tools += await McpToolSpec(client=BasicMCPClient(c[0], args=c[1:], env=env)).to_tool_list_async()
+    rep["names"] = [t.metadata.name for t in tools]
+    # What BaseWorkflowAgent.call_tool does with the agent's tools.
+    tools_by_name = {tool.metadata.name: tool for tool in tools}
+
+    async def call(name):
+        return (await tools_by_name[name].acall()).content
+
+    return call
+
+
+async def dup_smolagents(rep):
+    from mcp import StdioServerParameters
+    from smolagents import MCPClient, ToolCallingAgent
+    from smolagents.models import Model
+
+    rep["version"] = md.version("smolagents")
+    client = MCPClient([StdioServerParameters(command=c[0], args=c[1:], env=env) for c in DUP.values()], structured_output=False)
+    tools = client.get_tools()
+    rep["listed_by_client"] = [t.name for t in tools]
+    agent = ToolCallingAgent(tools=tools, model=Model(model_id="x"))
+    rep["names"] = [n for n in agent.tools if n != "final_answer"]
+
+    async def call(name):
+        return await asyncio.to_thread(agent.tools[name])
+
+    return call
+
+
+async def dup_agno(rep):
+    from agno.agent import Agent
+    from agno.agent._tools import parse_tools
+    from agno.models.openai import OpenAIChat
+    from agno.tools.mcp import MCPTools
+
+    rep["version"] = md.version("agno")
+    kits = [MCPTools(command=" ".join(c), env=env) for c in DUP.values()]
+    for k in kits:
+        await k.connect()
+    model = OpenAIChat(id="x", api_key="x")
+    agent = Agent(model=model, tools=kits)
+    # What the agent hands the model (agno.agent._tools.parse_tools, as Agent.arun does).
+    fns = parse_tools(agent, kits, model, async_mode=True)
+    rep["names"] = [getattr(f, "name", None) for f in fns]
+    by_name = {f.name: f for f in fns}
+
+    async def call(name):
+        r = await by_name[name].entrypoint()
+        return text_of(r)
+
+    return call
+
+
+async def dup_semantic_kernel(rep):
+    from semantic_kernel import Kernel
+    from semantic_kernel.connectors.mcp import MCPStdioPlugin
+
+    rep["version"] = md.version("semantic-kernel")
+    kernel = Kernel()
+    for k, c in DUP.items():
+        p = MCPStdioPlugin(name=k, command=c[0], args=c[1:], env=env)
+        await p.connect()
+        kernel.add_plugin(p)
+    rep["names"] = [f.fully_qualified_name for f in kernel.get_full_list_of_function_metadata()]
+
+    async def call(name):
+        plugin, fn = name.split("-", 1)
+        return str(await kernel.invoke(plugin_name=plugin, function_name=fn))
+
+    return call
+
+
+async def dup_haystack(rep):
+    from haystack.components.agents.tool_calling import _validate_and_prepare_tools
+    from haystack_integrations.tools.mcp import MCPToolset, StdioServerInfo
+
+    rep["version"] = md.version("mcp-haystack")
+    sets = [await asyncio.to_thread(lambda c=c: MCPToolset(StdioServerInfo(command=c[0], args=c[1:], env=env), eager_connect=True)) for c in DUP.values()]
+    rep["listed_by_client"] = [t.name for s in sets for t in s]
+    # What Agent(tools=[...]) checks each step and what its tool calling indexes by name.
+    tools = _validate_and_prepare_tools(sets)
+    rep["names"] = list(tools)
+
+    async def call(name):
+        return str(await asyncio.to_thread(tools[name].invoke))
+
+    return call
+
+
+async def dup_openhands(rep):
+    os.environ.setdefault("OPENHANDS_SUPPRESS_BANNER", "1")
+    from openhands.sdk.mcp import MCPServer, create_mcp_tools
+    from openhands.sdk.mcp.tool import MCPToolAction
+
+    rep["version"] = md.version("openhands-sdk")
+    client = await asyncio.to_thread(create_mcp_tools, {k: MCPServer(command=c[0], args=c[1:], env=env) for k, c in DUP.items()})
+    tools = list(client.tools)
+    rep["names"] = [t.name for t in tools]
+    by_name = {t.name: t for t in tools}
+
+    async def call(name):
+        obs = await asyncio.to_thread(lambda: by_name[name](MCPToolAction(data={})))
+        return "\n".join(c.text for c in obs.to_llm_content if getattr(c, "text", None))
+
+    return call
+
+
+async def dup_strands(rep):
+    from mcp import StdioServerParameters, stdio_client
+    from strands import Agent
+    from strands.tools.mcp import MCPClient
+
+    rep["version"] = md.version("strands-agents")
+    clients = [MCPClient(lambda c=c: stdio_client(StdioServerParameters(command=c[0], args=c[1:], env=env))) for c in DUP.values()]
+    agent = Agent(tools=clients)  # default model object; never called
+    rep["names"] = [s["name"] for s in agent.tool_registry.get_all_tool_specs()]
+
+    async def call(name):
+        r = await asyncio.to_thread(lambda: agent.tool.__getattr__(name)(record_direct_tool_call=False))
+        return "\n".join(c.get("text", "") for c in r.get("content", []))
+
+    return call
+
+
+async def dup_camel(rep):
+    from camel.agents import ChatAgent
+    from camel.toolkits import MCPToolkit
+
+    rep["version"] = md.version("camel-ai")
+    toolkit = MCPToolkit(config_dict={"mcpServers": {k: {"command": c[0], "args": c[1:], "env": env} for k, c in DUP.items()}})
+    await toolkit.connect()
+    tools = toolkit.get_tools()
+    rep["listed_by_client"] = [t.get_function_name() for t in tools]
+    from camel.models import ModelFactory
+    from camel.types import ModelPlatformType
+
+    agent = ChatAgent(model=ModelFactory.create(model_platform=ModelPlatformType.OPENAI_COMPATIBLE_MODEL, model_type="x", api_key="x", url="http://127.0.0.1:9"), tools=tools)
+    rep["names"] = [s["function"]["name"] for s in agent._get_full_tool_schemas()]
+
+    async def call(name):
+        return str(await agent._internal_tools[name].func.async_call())
+
+    return call
+
+
+async def dup_langchain_py(rep):
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    from langchain.mcp import MCPAdapter
+
+    rep["version"] = md.version("langchain")
+    adapter = MCPAdapter({"mcpServers": {k: {"command": c[0], "args": c[1:], "env": env} for k, c in DUP.items()}})
+    await adapter.__aenter__()
+    tools = await adapter.list_tools()
+    rep["names"] = [t.name for t in tools]
+    by_name = {t.name: t for t in tools}  # ToolNode's tools_by_name
+
+    async def call(name):
+        return (await by_name[name].ainvoke({"type": "tool_call", "id": "c1", "name": name, "args": {}})).content
+
+    return call
+
+
+async def dup_mcp_use(rep):
+    os.environ["MCP_USE_ANONYMIZED_TELEMETRY"] = "false"
+    from mcp_use import MCPClient
+    from mcp_use.agents.adapters import LangChainAdapter
+
+    rep["version"] = md.version("mcp-use")
+    client = MCPClient.from_dict({"mcpServers": {k: {"command": c[0], "args": c[1:], "env": env} for k, c in DUP.items()}})
+    tools = await LangChainAdapter().create_tools(client)
+    rep["names"] = [t.name for t in tools]
+    by_name = {t.name: t for t in tools}  # ToolNode's tools_by_name
+
+    async def call(name):
+        return await by_name[name].ainvoke({})
+
+    return call
+
+
+async def dup_agentscope(rep):
+    from agentscope.mcp import MCPClient, StdioMCPConfig
+    from agentscope.tool import Toolkit
+
+    rep["version"] = md.version("agentscope")
+    clients = [MCPClient(name=k, is_stateful=True, mcp_config=StdioMCPConfig(command=c[0], args=c[1:], env=env)) for k, c in DUP.items()]
+    for c in clients:
+        await c.connect()
+    toolkit = Toolkit(mcps=clients)
+    rep["names"] = [s["function"]["name"] for s in await toolkit.get_tool_schemas()]
+
+    async def call(name):
+        t = await toolkit.get_tool(name)
+        chunk = await t(**{})
+        return [b.model_dump(mode="json").get("text") for b in chunk.content]
+
+    return call
+
+
+async def run_dup():
+    import logging
+    import warnings
+
+    rep = {"warnings": []}
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            if record.levelno >= logging.WARNING:
+                rep["warnings"].append(f"{record.name}: {record.getMessage()}"[:300])
+
+    keep = Keep()
+    logging.getLogger().addHandler(keep)
+    for name in list(logging.Logger.manager.loggerDict) + ["agno", "agentscope", "smolagents", "camel", "crewai", "strands", "google_adk"]:
+        logging.getLogger(name).addHandler(keep)
+    warnings.showwarning = lambda m, c, *a, **k: rep["warnings"].append(f"{c.__name__}: {m}"[:300])
+    try:
+        call = await globals()["dup_" + client_name.replace("-", "_")](rep)
+        rep["calls"] = {}
+        for n in dict.fromkeys(rep.get("search_names") or [x for x in rep.get("names", []) if x and "search" in x]):
+            try:
+                rep["calls"][n] = text_of(await asyncio.wait_for(call(n), 30))[:300]
+            except BaseException as e:
+                rep["calls"][n] = f"raised {type(e).__name__}: {e}"[:300]
+    except BaseException as e:
+        rep["error"] = f"{type(e).__name__}: {e}"[:600]
+    out({"ready": True, "version": rep.get("version", "unknown"), "extras": ["dup"]})
+    out({"dup": rep})
+    os._exit(0)  # leave the servers to die with the pipes; some clients hang on close
+
+
 async def main():
+    if DUP:
+        return await run_dup()
     version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
     extras = more[0] if more else {}
     if LISTED and "tools.list" not in extras:

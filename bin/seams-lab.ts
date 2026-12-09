@@ -1919,6 +1919,174 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     }
 }
 
+// Scenario "dupname" (not nightly): two stdio servers connected to one client both expose "search" ("from A" / "from B"),
+// plus only_a / only_b (server/server.ts, SEAMS_DUP). Each client is wired the way its framework documents multi-server
+// setups, default options. Recorded: the tool names the model is offered, what a model call of each "search"-like name
+// runs, and any warning or error. The MCP spec has no rule for this; the class names what the client did.
+const dupCmd = (id: string) => ({ command: 'env', args: [`SEAMS_DUP=${id}`, SERVER.command, ...SERVER.args] });
+type DupClient = { version: string; names: string[]; call(name: string): Promise<unknown>; close(): Promise<void> };
+const DUP_PY = new Set(['pydantic-ai', 'openai-agents', 'adk', 'crewai', 'llamaindex', 'smolagents', 'agno', 'semantic-kernel', 'haystack', 'openhands', 'strands', 'camel', 'langchain-py', 'mcp-use', 'agentscope']);
+// One MCP connection per client object and no multi-server tool aggregation in the package.
+const DUP_SINGLE = new Set(['mcp-sdk', 'rmcp', 'go-sdk']);
+const DUP_TS: Record<string, () => Promise<DupClient>> = {
+    langchain: async () => {
+        const { MultiServerMCPClient } = await import('@langchain/mcp-adapters');
+        const client = new MultiServerMCPClient({ mcpServers: { a: { transport: 'stdio', ...dupCmd('a'), stderr: 'ignore' }, b: { transport: 'stdio', ...dupCmd('b'), stderr: 'ignore' } } as never });
+        const tools = await client.getTools();
+        // ToolNode looks tools up by name in a map built from this list.
+        const byName = new Map(tools.map(t => [t.name, t]));
+        return { version: versionOf('@langchain/mcp-adapters'), names: tools.map(t => t.name), call: name => byName.get(name)!.invoke({}), close: () => client.close() };
+    },
+    mastra: async () => {
+        const { MCPClient } = await import('@mastra/mcp');
+        const mcp = new MCPClient({ id: `seams-dup-${process.pid}`, servers: { a: dupCmd('a'), b: dupCmd('b') } });
+        const tools = (await mcp.listTools()) as Record<string, any>;
+        return { version: versionOf('@mastra/mcp'), names: Object.keys(tools), call: name => tools[name].execute({}, {}), close: () => mcp.disconnect() };
+    },
+    genkit: async () => {
+        const { genkit } = await import('genkit');
+        const { createMcpHost } = await import('@genkit-ai/mcp');
+        (await import('@genkit-ai/core')).setGenkitRuntimeConfig({ jsonSchemaMode: 'interpret' }); // as in CLIENTS.genkit
+        const ai = genkit({});
+        const host = createMcpHost({ name: 'seams', mcpServers: { a: dupCmd('a'), b: dupCmd('b') } });
+        await host.ready();
+        const tools = (await host.getActiveTools(ai)) as any[];
+        const byName = new Map(tools.map(t => [t.__action.name, t]));
+        return { version: versionOf('@genkit-ai/mcp'), names: tools.map(t => t.__action.name), call: name => byName.get(name)({}), close: () => host.close() };
+    },
+    cline: async () => {
+        const { InMemoryMcpManager, createDefaultMcpServerClientFactory, createMcpTools } = await import(process.env.SEAMS_CLINE_CORE ?? '@cline/core');
+        const manager = new InMemoryMcpManager({ clientFactory: createDefaultMcpServerClientFactory() });
+        const tools: any[] = [];
+        for (const id of ['a', 'b']) {
+            await manager.registerServer({ name: id, transport: { type: 'stdio', ...dupCmd(id) } });
+            tools.push(...(await createMcpTools({ serverName: id, provider: manager })));
+        }
+        const byName = new Map(tools.map(t => [t.name, t]));
+        return { version: JSON.parse(readFileSync(path.join(ROOT, 'node_modules/@cline/core/package.json'), 'utf8')).version, names: tools.map(t => t.name), call: name => byName.get(name).execute({}, { agentId: 'seams', conversationId: 'c', iteration: 0 }), close: () => manager.dispose() };
+    },
+    gemini: async () => {
+        // The CLI's tool registry: each discovered MCP tool registered under its name.
+        const core: any = await import('@google/gemini-cli-core');
+        const ctx = { sanitizationConfig: {}, emitMcpDiagnostic: () => {}, isTrustedFolder: () => true };
+        const bus = new core.MessageBus(new core.PolicyEngine(), false, true);
+        const tools: any[] = [];
+        const conns: any[] = [];
+        for (const id of ['a', 'b']) {
+            const cfg = new core.MCPServerConfig(dupCmd(id).command, dupCmd(id).args, { ...process.env } as Record<string, string>);
+            const mcp = await core.connectToMcpServer('0.0.0', id, cfg, false, new core.WorkspaceContext(process.cwd()), ctx);
+            conns.push(mcp);
+            tools.push(...(await core.discoverTools(id, cfg, mcp, ctx, bus)));
+        }
+        const byName = new Map(tools.map(t => [t.name, t]));
+        return {
+            version: versionOf('@google/gemini-cli-core'),
+            names: tools.map(t => t.name),
+            call: async name => (await byName.get(name).build({}).execute({ abortSignal: new AbortController().signal })).llmContent,
+            close: async () => void (await Promise.all(conns.map(c => c.close())))
+        };
+    },
+    // AI SDK: one client per server; the docs merge the tool sets with an object spread.
+    'ai-sdk': async () => {
+        const { createMCPClient } = await import('@ai-sdk/mcp');
+        const stdio = await import('@ai-sdk/mcp/mcp-stdio');
+        const StdioMCPTransport = ((stdio as Record<string, unknown>).StdioMCPTransport ?? stdio.Experimental_StdioMCPTransport) as typeof stdio.Experimental_StdioMCPTransport;
+        const clients = await Promise.all(['a', 'b'].map(id => createMCPClient({ transport: new StdioMCPTransport({ ...dupCmd(id), stderr: 'ignore' }) })));
+        const tools: Record<string, any> = { ...(await clients[0].tools()), ...(await clients[1].tools()) };
+        return { version: versionOf('@ai-sdk/mcp'), names: Object.keys(tools), call: name => tools[name].execute({}, { toolCallId: 'c1', messages: [] }), close: async () => void (await Promise.all(clients.map(c => c.close()))) };
+    },
+    // mcp-use TS v2: one connection per server, createAiSdkTools per connection; merged like the AI SDK docs.
+    'mcp-use-ts': async () => {
+        process.env.MCP_USE_ANONYMIZED_TELEMETRY = 'false';
+        const { MCPClient, createAiSdkTools } = (await import('@mcp-use/client')) as any;
+        const client = MCPClient.fromDict({ mcpServers: { a: { ...dupCmd('a'), stderr: 'ignore' }, b: { ...dupCmd('b'), stderr: 'ignore' } } });
+        const sets = [];
+        for (const id of ['a', 'b']) sets.push(await createAiSdkTools(await client.createSession(id).then((s: any) => s.connector ?? s)));
+        const tools: Record<string, any> = Object.assign({}, ...sets);
+        return { version: JSON.parse(readFileSync(path.join(ROOT, 'node_modules/@mcp-use/client/package.json'), 'utf8')).version, names: Object.keys(tools), call: name => tools[name].execute({}), close: () => client.closeAllSessions() };
+    },
+    goose: async () => {
+        const { gooseClient } = await import('../adapters/goose.ts');
+        const sibling = path.resolve(ROOT, '../aaif-goose__goose/target/release/goose');
+        const bin = process.env.SEAMS_GOOSE ?? (existsSync(sibling) ? sibling : 'goose');
+        // goose's own form: 'ENV=val command args' (the name: prefix is newer than the 1.61 build).
+        const ext = ['a', 'b'].flatMap(id => ['--with-extension', `SEAMS_DUP=${id} ${[SERVER.command, ...SERVER.args].join(' ')}`]);
+        const c = await gooseClient(bin, [SERVER.command, ...SERVER.args], {}, ext);
+        const names = ((await c.toolsList()) as { def: { function?: { name?: string } } }[]).map(t => t.def.function?.name ?? '');
+        const { execFileSync } = await import('node:child_process');
+        return { version: execFileSync(bin, ['--version']).toString().trim(), names, call: name => c.call(name, {}), close: c.close };
+    },
+    'claude-agent-sdk': async () => {
+        const { claudeAgentClient } = await import('../adapters/claude-agent-sdk.ts');
+        const servers = Object.fromEntries(['a', 'b'].map(id => [id, { type: 'stdio', ...dupCmd(id), alwaysLoad: true }]));
+        const c = await claudeAgentClient({}, {}, versionOf('@anthropic-ai/claude-agent-sdk'), undefined, servers);
+        const names = ((await c.toolsList()) as { def: { name?: string } }[]).map(t => t.def.name ?? '');
+        return { version: c.version, names, call: name => c.call(name, {}), close: c.close };
+    }
+};
+
+const DUP_WARN = /duplicate|conflict|overwrit|already|collid|collision|shadow|same name|skipping/i;
+function classifyDup(r: { names?: string[]; search_names?: string[]; error?: string; warnings: string[] }) {
+    if (r.error) return DUP_WARN.test(r.error) ? 'error on duplicate' : 'setup error';
+    const hits = r.search_names ?? (r.names ?? []).filter(n => /search/.test(n));
+    if (new Set(hits).size < hits.length) return 'both listed, same name';
+    if (hits.length >= 2) return 'prefixed';
+    if (hits.length === 1) return r.warnings.some(w => DUP_WARN.test(w)) ? 'warn + one dropped' : 'silent shadow';
+    return 'no search tool listed';
+}
+
+async function runDupname(clientName: string): Promise<Result> {
+    const t0 = Date.now();
+    const base = { client: clientName, scenario: 'dupname', transport: 'stdio' as const };
+    if (DUP_SINGLE.has(clientName)) return { ...base, clientVersion: 'n/a', outcome: 'n/a: single server', durationMs: 0, detail: null };
+    if (clientName === 'litellm') return { ...base, clientVersion: 'n/a', outcome: 'not run (gateway; adapter fronts one server)', durationMs: 0, detail: null };
+    const rep: { version?: string; names?: string[]; search_names?: string[]; calls?: Record<string, string>; error?: string; warnings: string[]; [k: string]: unknown } = { warnings: [] };
+    if (DUP_PY.has(clientName)) {
+        const { spawn } = await import('node:child_process');
+        const proc = spawn(pyFor(clientName), [path.join(ROOT, 'adapters/py_driver.py'), clientName, JSON.stringify({ dup: { a: [dupCmd('a').command, ...dupCmd('a').args], b: [dupCmd('b').command, ...dupCmd('b').args] } })], { stdio: ['pipe', 'pipe', 'pipe'] });
+        let out = '';
+        let err = '';
+        proc.stdout.on('data', d => (out += d));
+        proc.stderr.on('data', d => (err += d));
+        await new Promise(res => {
+            const t = setTimeout(() => (proc.kill('SIGKILL'), res(null)), 180_000);
+            proc.on('exit', () => (clearTimeout(t), res(null)));
+        });
+        const line = out.split('\n').find(l => l.startsWith('{"dup"'));
+        Object.assign(rep, line ? JSON.parse(line).dup : { error: `driver gave no result: ${err.trim().split('\n').slice(-3).join(' | ')}` });
+        // Frameworks that print warnings with their own handlers (rich, loguru) instead of logging.
+        rep.warnings = [...rep.warnings.filter(w => DUP_WARN.test(w)), ...err.split('\n').filter(l => DUP_WARN.test(l)).map(l => `stderr: ${l.slice(0, 300)}`)];
+    } else {
+        const make = DUP_TS[clientName];
+        if (!make) return { ...base, clientVersion: 'n/a', outcome: 'not run (no dupname adapter)', durationMs: 0, detail: null };
+        // What the framework prints while it loads two servers.
+        const orig = { warn: console.warn, error: console.error, log: console.log, info: console.info, debug: console.debug };
+        for (const k of Object.keys(orig) as (keyof typeof orig)[]) console[k] = (...a: unknown[]) => void rep.warnings.push(`console.${k}: ${a.map(x => (typeof x === 'string' ? x : x instanceof Error ? x.message : JSON.stringify(plain(x)))).join(' ').slice(0, 300)}`);
+        let client: DupClient | undefined;
+        try {
+            client = await make();
+            rep.version = client.version;
+            rep.names = client.names;
+            rep.calls = {};
+            for (const n of new Set(client.names.filter(x => /search/.test(x)))) {
+                const r = await settle(client.call(n), 30_000);
+                rep.calls[n] = (r.state === 'rejected' ? `raised ${r.error}` : r.state === 'pending' ? 'pending' : JSON.stringify(plain(r.value))).slice(0, 300);
+            }
+        } catch (e) {
+            rep.error = (e instanceof Error ? e.message : String(e)).slice(0, 600);
+        } finally {
+            Object.assign(console, orig);
+            await settle(client?.close() ?? Promise.resolve(), 15_000);
+        }
+        rep.warnings = rep.warnings.filter(w => DUP_WARN.test(w));
+    }
+    const cls = classifyDup(rep);
+    const hit = (v: string) => (/from A/.test(v) ? 'A' : /from B/.test(v) ? 'B' : v.slice(0, 80));
+    const calls = Object.entries(rep.calls ?? {}).map(([n, v]) => `${n} -> ${hit(v)}`).join(', ');
+    const outcome = rep.error ? `${cls}: ${rep.error.slice(0, 200)}` : `${cls}; names [${(rep.names ?? []).join(', ')}]; ${calls}${rep.warnings.length ? `; warned: ${rep.warnings[0].slice(0, 160)}` : ''}`;
+    return { ...base, clientVersion: rep.version ?? 'unknown', outcome, durationMs: Date.now() - t0, detail: rep };
+}
+
 async function runCell(clientName: string, scenario: string, capMs: number): Promise<Result> {
     const make = CLIENTS[clientName];
     if (!make) throw new Error(`unknown client: ${clientName} (${Object.keys(CLIENTS).join(', ')})`);
@@ -1927,6 +2095,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     if (scenario === 'version') return runVersion(clientName, make, capMs);
     if (scenario === 'httptransport') return runHttpTransport(clientName, make, capMs);
     if (scenario === 'auth401') return runAuth401(clientName, make);
+    if (scenario === 'dupname') return runDupname(clientName);
     if (scenario === 'stdiotransport') return runStdioTransport(clientName, make, capMs);
     // SEAMS_TARGET_URL runs the scenario against an already running Streamable HTTP server instead of a stdio child.
     const targetUrl = process.env.SEAMS_TARGET_URL;

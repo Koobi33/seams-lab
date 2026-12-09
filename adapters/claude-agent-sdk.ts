@@ -10,7 +10,8 @@ type Pending = { id: string; name: string; args: Record<string, unknown>; resolv
 type UserMsg = { type: 'user'; message: { role: 'user'; content: string }; parent_tool_use_id: null; session_id: string };
 
 // server: an options.mcpServers entry (stdio or http); it is registered as "lab", so tools are mcp__lab__<name>.
-export async function claudeAgentClient(server: Record<string, unknown>, env: Record<string, string>, version: string, onElicitation?: (p: { message?: string; mode?: string }) => Promise<unknown>) {
+// servers (dupname scenario): several options.mcpServers entries instead of "lab"; call() then takes the full mcp__<server>__<tool> name.
+export async function claudeAgentClient(server: Record<string, unknown>, env: Record<string, string>, version: string, onElicitation?: (p: { message?: string; mode?: string }) => Promise<unknown>, servers?: Record<string, Record<string, unknown>>) {
     const queue: Pending[] = [];
     const inFlight = new Map<string, Pending>();
     let waiting: ServerResponse | null = null;
@@ -45,7 +46,7 @@ export async function claudeAgentClient(server: Record<string, unknown>, env: Re
             const calls = queue.splice(0);
             for (const c of calls) inFlight.set(c.id, c);
             waiting = null;
-            sse(res, calls.map(c => ({ type: 'tool_use', id: c.id, name: `mcp__lab__${c.name}`, input: c.args })), 'tool_use');
+            sse(res, calls.map(c => ({ type: 'tool_use', id: c.id, name: c.name.startsWith('mcp__') ? c.name : `mcp__lab__${c.name}`, input: c.args })), 'tool_use');
         } else if (closing) {
             waiting = null;
             sse(res, [{ type: 'text', text: 'done' }], 'end_turn');
@@ -66,7 +67,7 @@ export async function claudeAgentClient(server: Record<string, unknown>, env: Re
             return res.end('{}');
         }
         const json = JSON.parse(body || '{}') as { tools?: { name?: string }[]; messages?: { role: string; content?: unknown }[] };
-        const ours = json.tools?.filter(t => t.name?.startsWith('mcp__lab__')) ?? [];
+        const ours = json.tools?.filter(t => t.name?.startsWith(servers ? 'mcp__' : 'mcp__lab__')) ?? [];
         // Side requests without our tools (titles, summaries) get a plain answer right away.
         if (!ours.length) return sse(res, [{ type: 'text', text: 'seams-lab' }], 'end_turn');
         modelTools = ours;
@@ -112,10 +113,10 @@ export async function claudeAgentClient(server: Record<string, unknown>, env: Re
             settingSources: [],
             strictMcpConfig: true,
             tools: [],
-            mcpServers: { lab: { ...server, alwaysLoad: true, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) } as never },
+            mcpServers: (servers as never) ?? { lab: { ...server, alwaysLoad: true, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) } as never },
             permissionMode: 'bypassPermissions',
             allowDangerouslySkipPermissions: true,
-            allowedTools: ['mcp__lab'],
+            allowedTools: servers ? Object.keys(servers).map(k => `mcp__${k}`) : ['mcp__lab'],
             ...(onElicitation && { onElicitation: (r: { message?: string; mode?: string }) => onElicitation(r) as never }),
             env: {
                 ...process.env,

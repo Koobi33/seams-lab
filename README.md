@@ -165,6 +165,9 @@ npm run seams-lab -- run --client mcp-sdk --scenario httptransport
 # non-JSON lines on stdout, CRLF, a 2 MiB line, 10 MB of stderr during a call, stdout closed while the server runs on,
 # a server that ignores stdin EOF (and SIGTERM): stdin close, SIGTERM, SIGKILL timed from close(), exit 3 mid-call
 npm run seams-lab -- run --client mcp-sdk --scenario stdiotransport
+# dupname: two stdio servers on one client both expose "search" (SEAMS_DUP=a|b on server/server.ts), wired the way each
+# framework documents multi-server setups; records the names the model gets, which server each call hits, warnings, errors
+npm run seams-lab -- matrix --scenarios dupname --out dupname.jsonl
 
 # Hung tool across clients (MCP TS SDK v2, LangChain)
 npx tsx probes/cmp-hang.ts v2           # or: lc

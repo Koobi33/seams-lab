@@ -19,7 +19,8 @@ export async function gooseClient(goose: string, serverCmd: string[], env: Recor
     // toolmeta: the tool definitions goose sends the model.
     let modelTools: { function?: { name?: string } }[] = [];
     // goose prefixes tools with the extension name ("lab" for stdio, derived from the URL for HTTP).
-    const wireName = (name: string) => toolNames.find(t => t.endsWith(`__${name}`)) ?? `lab__${name}`;
+    // dupname: a name exactly as goose lists it ("<ext>__search") is used as is.
+    const wireName = (name: string) => (toolNames.includes(name) ? name : undefined) ?? toolNames.find(t => t.endsWith(`__${name}`)) ?? `lab__${name}`;
     let closing = false;
     let nextId = 1;
 

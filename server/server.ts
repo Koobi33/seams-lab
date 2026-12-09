@@ -163,7 +163,17 @@ let notifier: { resourceUpdated(uri: string): void; resourcesChanged(): void } |
 // client's last subscriptions/listen, so stray_updated can put notifications on the wire that the router would drop.
 let rawSend: ((m: unknown) => Promise<void>) | undefined;
 let lastListenId: unknown;
+// dupname scenario (SEAMS_DUP=a|b): one of two servers that both expose "search", plus one tool of its own.
+const DUP = process.env.SEAMS_DUP;
+const buildDupServer = (id: string): McpServer => {
+    const server = new McpServer({ name: `dup-${id}`, version: '0.1.0' }, { capabilities: { tools: {} } });
+    const up = id.toUpperCase();
+    server.registerTool('search', { description: 'Search the documents', inputSchema: z.object({}) }, async () => (event(`dup ${id} search`), text(`from ${up}`)));
+    server.registerTool(`only_${id}`, { description: `A tool only server ${up} has`, inputSchema: z.object({}) }, async () => text(`only ${up}`));
+    return server;
+};
 const buildServer = (): McpServer => {
+    if (DUP) return buildDupServer(DUP);
     const server = new McpServer(
         { name: 'seams-lab', version: '0.1.0' },
         { capabilities: { tools: {}, ...(LOGGING && { logging: {} }), ...(SUBSCRIBE && { resources: { listChanged: true, ...(!NOSUB && { subscribe: true }) } }), ...(COMPLETE && { completions: {}, prompts: {}, resources: {} }), ...(RESBLOB && { resources: {} }), ...(PROMPTGET && { prompts: {} }) } }
