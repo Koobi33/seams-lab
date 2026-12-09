@@ -893,6 +893,86 @@ async def open_agentscope():
 DUP = server_cmd.get("dup") if isinstance(server_cmd, dict) else None
 
 
+async def open_agent_framework():
+    """Microsoft Agent Framework (agent-framework-core). Calls go through _auto_invoke_function, the step the agent's
+    function-invocation loop runs per tool call (default config: include_detailed_errors=False), so the value is the
+    function_result the chat client gets. No elicitation or roots API (the framework-owned Client has no handlers);
+    sampling is the deprecated client=/sampling_approval_callback pair with a fake chat client."""
+    from agent_framework import ChatResponse, Content, MCPStdioTool, MCPStreamableHTTPTool, Message
+    from agent_framework._mcp import _is_mcp_prompt_function
+    from agent_framework._tools import _auto_invoke_function, normalize_function_invocation_configuration
+
+    kw = {"name": "lab", **opt("request_timeout", TIMEOUT and max(1, int(TIMEOUT)))}
+    if SAMPLING:
+
+        class FakeChat:
+            async def get_response(self, messages, options=None, **_):
+                o = options or {}
+                case = sample_case(" ".join(m.text or "" for m in messages))
+                if case == "throw":
+                    raise RuntimeError("seams sampling boom")
+                if case == "slow":
+                    await asyncio.sleep(3)
+                handler_done("sampling", case)
+                seen = {"maxTokens": o.get("max_tokens"), "temperature": o.get("temperature"), "stopSequences": o.get("stop"), "systemPrompt": o.get("instructions")}
+                return ChatResponse(messages=[Message("assistant", [sample_echo({k: v for k, v in seen.items() if v is not None})])], model="seams-fake-model")
+
+        kw.update(client=FakeChat(), sampling_approval_callback=lambda params: True)
+    if isinstance(server_cmd, dict):
+        tool = MCPStreamableHTTPTool(url=server_cmd["url"], **hdr("static_headers"), **kw)
+    else:
+        tool = MCPStdioTool(command=server_cmd[0], args=server_cmd[1:], env=env, **kw)
+    await tool.__aenter__()
+    # SEAMS_MAF_DETAILED=1: include_detailed_errors, to read the exception behind "Error: Function failed." while debugging.
+    config = normalize_function_invocation_configuration({"include_detailed_errors": True} if os.environ.get("SEAMS_MAF_DETAILED") else None)
+    n = 0
+
+    async def call(name, args):
+        nonlocal n
+        n += 1
+        tool_map = {f.name: f for f in tool.functions}  # re-read: a list_changed reload replaces the functions
+        res = await _auto_invoke_function(Content.from_function_call(call_id=f"c{n}", name=name, arguments=args), config=config, tool_map=tool_map)
+        if res.exception is not None:
+            return {"status": "error", "text": res.result}
+        # result is the text; items carry every content block (images, links) that chat clients send on.
+        return [c.to_dict() for c in res.items] if res.items else res.result
+
+    async def prompt_get(name, args=None):
+        return await tool.get_prompt(name, **(args or {}))
+
+    extras = {
+        # load_prompts (default on) turns each prompt into a function the model sees; get_prompt is the public call.
+        "prompts.list": lambda: asyncio.sleep(0, [f.name for f in tool.functions if _is_mcp_prompt_function(f)]),
+        "prompts.get": prompt_get,
+        "tools.list": lambda: asyncio.sleep(0, [{"key": f.name, "def": jsonable(f.to_json_schema_spec())} for f in tool.functions]),
+    }
+    return md.version("agent-framework-core"), call, tool.close, extras
+
+
+async def dup_agent_framework(rep):
+    from agent_framework import Content, MCPStdioTool
+    from agent_framework._tools import _auto_invoke_function, normalize_function_invocation_configuration
+
+    rep["version"] = md.version("agent-framework-core")
+    tools = [MCPStdioTool(name=k, command=c[0], args=c[1:], env=env) for k, c in DUP.items()]
+    for t in tools:
+        await t.__aenter__()
+    # What Agent(tools=[a, b]) does per run (_agents.py, _prepare_run_context): merge each MCP tool's functions.
+    from agent_framework._tools import _append_unique_tools
+
+    funcs = []
+    for t in tools:
+        _append_unique_tools(funcs, t.functions, duplicate_error_message="Tool names must be unique. Consider setting `tool_name_prefix` on the MCPTool.")
+    rep["names"] = [f.name for f in funcs]
+    tool_map = {f.name: f for f in funcs}
+
+    async def call(name):
+        res = await _auto_invoke_function(Content.from_function_call(call_id="c1", name=name, arguments={}), config=normalize_function_invocation_configuration(None), tool_map=tool_map)
+        return " ".join(c.text or "" for c in res.result) if isinstance(res.result, list) else str(res.result)
+
+    return call
+
+
 def text_of(v):
     for attr in ("content", "text", "raw_output"):
         if hasattr(v, attr):
@@ -1284,7 +1364,7 @@ async def run_dup():
 async def main():
     if DUP:
         return await run_dup()
-    version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel}[client_name]()
+    version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel, "agent-framework": open_agent_framework}[client_name]()
     extras = more[0] if more else {}
     if LISTED and "tools.list" not in extras:
         extras["tools.list"] = lambda: list_tools(LISTED)

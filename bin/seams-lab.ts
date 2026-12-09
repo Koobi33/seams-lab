@@ -140,7 +140,7 @@ const PY = process.env.SEAMS_PY ?? (existsSync(path.join(ROOT, '.venv-py/bin/pyt
 // CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), so it gets its own venv when present.
 // Some clients need their own venv: CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), and
 // smolagents 1.26 (mcpadapt) breaks with mcp 2.x until the fix on main ships.
-const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands', camel: '.venv-camel', 'langchain-py': '.venv-lcpy', 'mcp-use': '.venv-mcpuse', agentscope: '.venv-agentscope' };
+const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands', camel: '.venv-camel', 'langchain-py': '.venv-lcpy', 'mcp-use': '.venv-mcpuse', agentscope: '.venv-agentscope', 'agent-framework': '.venv-maf' };
 const pyFor = (name: string) => {
     const own = OWN_VENV[name] && path.join(ROOT, OWN_VENV[name], 'bin/python');
     return process.env.SEAMS_PY ?? (own && existsSync(own) ? own : PY);
@@ -238,6 +238,40 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
             close: () => client.closeAllSessions()
         };
     },
+    // OpenAI Agents SDK for JS (@openai/agents, MCP over @modelcontextprotocol/client v2). The JS twin of 'openai-agents':
+    // tools as Agent.getAllTools converts them, each call through invokeFunctionTool, the Runner's per-call step (default
+    // MCP errorFunction: a failure becomes 'An error occurred while running the tool.' for the model); cancel is the
+    // Runner's signal in the call details. No prompts, elicitation, sampling or roots API; resources are list/read only.
+    'openai-agents-js': async (env, target) => {
+        const { Agent, MCPServerStdio, MCPServerStreamableHttp, RunContext, invokeFunctionTool } = await import('@openai/agents');
+        const timeout = env.SEAMS_TIMEOUT_MS ? { timeout: Number(env.SEAMS_TIMEOUT_MS) } : {};
+        const server = target?.url
+            ? new MCPServerStreamableHttp({ name: 'lab', url: target.url, ...(target.headers && { requestInit: { headers: target.headers } }), ...timeout })
+            : new MCPServerStdio({ name: 'lab', ...SERVER, env: { ...process.env, ...env } as Record<string, string>, ...timeout });
+        await server.connect();
+        const runContext = new RunContext();
+        const tools = Object.fromEntries((await new Agent({ name: 'lab', mcpServers: [server] }).getAllTools(runContext)).map(t => [t.name, t as any]));
+        let n = 0;
+        return {
+            version: versionOf('@openai/agents'),
+            call: async (name, args, options) => {
+                if (!tools[name]) throw new Error(`Tool ${name} not found`);
+                const input = JSON.stringify(args);
+                const callId = `c${++n}`;
+                const out = await invokeFunctionTool({ tool: tools[name], runContext, input, details: { toolCall: { type: 'function_call', callId, name, arguments: input }, signal: options?.signal } as never });
+                return typeof out === 'string' && out.startsWith('An error occurred while running the tool') ? { status: 'error', text: out } : out;
+            },
+            extra: {
+                'tools.list': async () => Object.entries(tools).map(([key, t]) => ({ key, def: { name: t.name, description: t.description, parameters: t.parameters, strict: t.strict } })),
+                'resources.list': () => server.listResources(),
+                'resources.templates': () => server.listResourceTemplates(),
+                'resources.read': uri => server.readResource(uri!)
+            },
+            close: () => server.close()
+        };
+    },
+    // Microsoft Agent Framework (Python): MCPStdioTool / MCPStreamableHTTPTool, calls through the agent's function-invocation step.
+    'agent-framework': pyDriver('agent-framework'),
     // OpenHands SDK calls tools synchronously; a call can't be cancelled from outside.
     openhands: async (env, target) => ({ ...(await pyDriver('openhands')(env, target)), unsupported: ['cancel'] }),
     'semantic-kernel': pyDriver('semantic-kernel'),
@@ -1925,7 +1959,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
 // runs, and any warning or error. The MCP spec has no rule for this; the class names what the client did.
 const dupCmd = (id: string) => ({ command: 'env', args: [`SEAMS_DUP=${id}`, SERVER.command, ...SERVER.args] });
 type DupClient = { version: string; names: string[]; call(name: string): Promise<unknown>; close(): Promise<void> };
-const DUP_PY = new Set(['pydantic-ai', 'openai-agents', 'adk', 'crewai', 'llamaindex', 'smolagents', 'agno', 'semantic-kernel', 'haystack', 'openhands', 'strands', 'camel', 'langchain-py', 'mcp-use', 'agentscope']);
+const DUP_PY = new Set(['pydantic-ai', 'openai-agents', 'adk', 'crewai', 'llamaindex', 'smolagents', 'agno', 'semantic-kernel', 'haystack', 'openhands', 'strands', 'camel', 'langchain-py', 'mcp-use', 'agentscope', 'agent-framework']);
 // One MCP connection per client object and no multi-server tool aggregation in the package.
 const DUP_SINGLE = new Set(['mcp-sdk', 'rmcp', 'go-sdk']);
 const DUP_TS: Record<string, () => Promise<DupClient>> = {
@@ -2015,6 +2049,15 @@ const DUP_TS: Record<string, () => Promise<DupClient>> = {
         const names = ((await c.toolsList()) as { def: { function?: { name?: string } } }[]).map(t => t.def.function?.name ?? '');
         const { execFileSync } = await import('node:child_process');
         return { version: execFileSync(bin, ['--version']).toString().trim(), names, call: name => c.call(name, {}), close: c.close };
+    },
+    'openai-agents-js': async () => {
+        const { Agent, MCPServerStdio, RunContext, invokeFunctionTool } = await import('@openai/agents');
+        const servers = ['a', 'b'].map(id => new MCPServerStdio({ name: id, ...dupCmd(id) }));
+        for (const s of servers) await s.connect();
+        const runContext = new RunContext();
+        const tools = (await new Agent({ name: 'lab', mcpServers: servers }).getAllTools(runContext)) as any[];
+        const call = (name: string) => invokeFunctionTool({ tool: tools.find(t => t.name === name), runContext, input: '{}', details: { toolCall: { type: 'function_call', callId: 'c1', name, arguments: '{}' } } as never });
+        return { version: versionOf('@openai/agents'), names: tools.map(t => t.name), call, close: async () => void (await Promise.all(servers.map(s => s.close()))) };
     },
     'claude-agent-sdk': async () => {
         const { claudeAgentClient } = await import('../adapters/claude-agent-sdk.ts');
