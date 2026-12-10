@@ -939,6 +939,15 @@ if (args.includes('--http')) {
         // ressub: what actually leaves the server, after the listen router's filtering.
         if (msg.method === 'notifications/resources/updated') event(`sent updated ${JSON.stringify(msg.params ?? {})}`);
         logSent(m);
+        // cancelrace: before each tools/call result, a cancel for an id the client never sent and a response to an id
+        // the client has no request for (a late response after its own cancel). Both MUST be ignored (cancellation spec).
+        if (process.env.SEAMS_STRAY_CANCEL === '1' && (m as { result?: { content?: unknown } }).result?.content) {
+            const stray = 900000 + Math.floor(Math.random() * 99999);
+            event(`sent stray cancel+response id=${stray}`);
+            return send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: stray, reason: 'seams-lab stray' } } as never)
+                .then(() => send({ jsonrpc: '2.0', id: stray, result: {} } as never))
+                .then(() => send(m, o));
+        }
         return send(m, o);
     };
     rawSend = m => send(m as never);
