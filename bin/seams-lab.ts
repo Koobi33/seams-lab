@@ -74,11 +74,17 @@ const versionOf = (pkg: string) => {
 // Clients in other languages run as a driver process that speaks JSON lines (see adapters/py_driver.py).
 async function driverClient(command: string, args: string[], env: Record<string, string>): Promise<Client> {
     const { spawn } = await import('node:child_process');
-    const { createInterface } = await import('node:readline');
     // srvcancel: SEAMS_DRIVER_STDERR keeps the driver's stderr (errors logged after a server cancel).
     const stderr = env.SEAMS_DRIVER_STDERR ? openSync(env.SEAMS_DRIVER_STDERR, 'a') : 'ignore';
     const proc = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', stderr] });
-    const lines = createInterface({ input: proc.stdout! });
+    // Split on \n only: readline also breaks on \r, U+2028 and U+2029, which serde_json writes raw inside strings.
+    const lines = new (await import('node:events')).EventEmitter();
+    let buf = '';
+    proc.stdout!.setEncoding('utf8').on('data', (d: string) => {
+        const parts = (buf + d).split('\n');
+        buf = parts.pop()!;
+        for (const l of parts) lines.emit('line', l);
+    });
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
     let ready: (v: { version: string; extras: Extra[] }) => void;
     const events: SubEvent[] = [];
@@ -2200,6 +2206,16 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
             const r = await settle(client.call('fail', { mode: 'isError' }), capMs);
             const outcome = r.state === 'rejected' ? 'thrown error' : r.state === 'pending' ? 'pending' : errorShape(r.value);
             return { ...base, outcome, durationMs: r.durationMs, detail: r };
+        }
+        if (scenario === 'utf8') {
+            // Spec transports: messages are UTF-8, newline-delimited, MUST NOT contain embedded newlines. The argument must
+            // reach the server and come back (in content text and structuredContent) unchanged.
+            const city = process.env.SEAMS_UTF8_CITY ?? 'a\u2028b\u2029c\r\nd\t\u{1F600}e\u0301 \\"q\u00a0';
+            const r = await settle(client.call('weather', { city }), Math.min(capMs, 15_000));
+            const found = (v: unknown, d = 0): boolean => d < 12 && (typeof v === 'string' ? v.includes(city) || (() => { try { return found(JSON.parse(v), d + 1); } catch { return false; } })() : !!v && typeof v === 'object' && Object.values(v).some(x => found(x, d + 1)));
+            const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8') : '';
+            const outcome = r.state !== 'resolved' ? describe(r) : found(r.value) ? 'round-trips intact' : `changed: ${JSON.stringify(r.value).slice(0, 160)}`;
+            return { ...base, outcome, durationMs: r.durationMs, detail: { r, server: server.split('\n').filter(l => l.includes('weather')).slice(0, 3) } };
         }
         if (scenario === 'cancelrace' || scenario === 'elicomplete') {
             // Each result is preceded by a stray notifications/cancelled and a response to an unknown id (server.ts).
