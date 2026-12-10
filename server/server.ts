@@ -948,6 +948,11 @@ if (args.includes('--http')) {
                 .then(() => send({ jsonrpc: '2.0', id: stray, result: {} } as never))
                 .then(() => send(m, o));
         }
+        // elicomplete: an elicitation/complete for an elicitationId the server never issued; clients MUST ignore it.
+        if (process.env.SEAMS_STRAY_COMPLETE === '1' && (m as { result?: { content?: unknown } }).result?.content) {
+            event('sent stray elicitation/complete');
+            return send({ jsonrpc: '2.0', method: 'notifications/elicitation/complete', params: { elicitationId: `seams-unknown-${Date.now()}` } } as never).then(() => send(m, o));
+        }
         return send(m, o);
     };
     rawSend = m => send(m as never);

@@ -2164,6 +2164,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     // logging / logginglegacy (2025 era forced) / loggingnone (2025 era, server without the logging capability):
     // adapters with a log callback forward messages to events (SEAMS_LOGGING=1). completion / completionlegacy.
     if (scenario === 'cancelrace') Object.assign(timeoutEnv, { SEAMS_STRAY_CANCEL: '1', SEAMS_LEGACY_ONLY: '1' });
+    if (scenario === 'elicomplete') Object.assign(timeoutEnv, { SEAMS_STRAY_COMPLETE: '1', SEAMS_LEGACY_ONLY: '1', SEAMS_ELICIT: '1' });
     if (/^logging/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_LOGGING: '1', ...(scenario !== 'logging' && { SEAMS_LEGACY_ONLY: '1' }), ...(scenario === 'loggingnone' && { SEAMS_NO_LOGGING: '1' }) });
     // resblob: resources/read edge cases (blobs, two contents, template, misses); not in the nightly SCENARIOS.
     if (scenario === 'resblob') Object.assign(timeoutEnv, { SEAMS_RESBLOB: '1' });
@@ -2200,12 +2201,12 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
             const outcome = r.state === 'rejected' ? 'thrown error' : r.state === 'pending' ? 'pending' : errorShape(r.value);
             return { ...base, outcome, durationMs: r.durationMs, detail: r };
         }
-        if (scenario === 'cancelrace') {
+        if (scenario === 'cancelrace' || scenario === 'elicomplete') {
             // Each result is preceded by a stray notifications/cancelled and a response to an unknown id (server.ts).
             const rs = [];
             for (let i = 0; i < 3; i++) rs.push(await settle(client.call('weather', { city: `race-${i}` }), Math.min(capMs, 15_000)));
             const ok = rs.filter(r => r.state === 'resolved' && errorShape(r.value) === 'success').length;
-            return { ...base, outcome: ok === rs.length ? 'ignores stray cancel and response' : `${ok}/${rs.length} calls ok: ${describe(rs.find(r => !(r.state === 'resolved' && errorShape(r.value) === 'success'))!)}`, durationMs: rs.reduce((a, r) => a + r.durationMs, 0), detail: rs };
+            return { ...base, outcome: ok === rs.length ? (scenario === 'cancelrace' ? 'ignores stray cancel and response' : 'ignores unknown elicitation/complete') : `${ok}/${rs.length} calls ok: ${describe(rs.find(r => !(r.state === 'resolved' && errorShape(r.value) === 'success'))!)}`, durationMs: rs.reduce((a, r) => a + r.durationMs, 0), detail: rs };
         }
         if (scenario === 'hang') {
             const r = await settle(client.call('fail', { mode: 'hang' }), capMs);
