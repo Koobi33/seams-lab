@@ -17,8 +17,13 @@ const prompt = name => ({ name, description: `Prompt ${name}` });
 const resource = name => ({ uri: `lab://${name}`, name, mimeType: 'text/plain' });
 const template = name => ({ uriTemplate: `lab://${name}/{id}`, name, mimeType: 'text/plain' });
 // Same two-page shape for every list method.
-const paged = (key, make, first, second) => async req =>
-    req.params?.cursor === 'page2' ? { [key]: [make(second)] } : { [key]: [make(first)], nextCursor: 'page2' };
+// SEAMS_CURSOR overrides the cursor (cursoropaque: characters that a URL or base64 decode, trim or JSON re-encode would change).
+const CURSOR = process.env.SEAMS_CURSOR ?? 'page2';
+const paged = (key, make, first, second) => async req => {
+    const c = req.params?.cursor;
+    if (c !== undefined && c !== CURSOR) process.stderr.write(`[paged] cursor mismatch: got ${JSON.stringify(c)}\n`);
+    return c === CURSOR ? { [key]: [make(second)] } : { [key]: [make(first)], nextCursor: CURSOR };
+};
 
 const server = new Server({ name: 'paged', version: '1.0.0' }, { capabilities: { tools: {}, prompts: {}, resources: {} } });
 server.setRequestHandler(ListToolsRequestSchema, paged('tools', tool, 'first_page_tool', 'second_page_tool'));
