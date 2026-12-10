@@ -1,6 +1,6 @@
 // seams-lab MCP server (MCP TS SDK v2). stdio by default, Streamable HTTP with --http [--port N].
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
@@ -11,6 +11,7 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 import * as z from 'zod/v4';
 
 const ROOT = path.resolve(import.meta.dirname, '../sandbox');
+const CAPS_LOG = path.resolve(import.meta.dirname, '../logs/caps-wire.log');
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 // Server-side events for the runner (bin/seams-lab.ts): it cannot see this process's stderr.
 const event = (line: string) => {
@@ -778,6 +779,8 @@ const buildServer = (): McpServer => {
 const logRecv = (tag: number, m: unknown) => {
     const msg = (m ?? {}) as { id?: unknown; method?: string; params?: { name?: string; requestId?: unknown; reason?: string } };
     if (msg.method === 'subscriptions/listen') lastListenId = msg.id;
+    // caps scenario: every method on the wire, when logs/caps-wire.log exists (env may not reach a client-spawned server).
+    if (msg.method && existsSync(CAPS_LOG)) appendFileSync(CAPS_LOG, `${msg.method}${msg.method === 'subscriptions/listen' ? ' ' + JSON.stringify(msg.params) : ''}\n`);
     // The 2026-07-28 era opens with server/discover instead of initialize.
     if (msg.method === 'initialize' || msg.method === 'server/discover') event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)}`);
     else if (msg.method === 'tools/call') event(`recv pid=${tag} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
