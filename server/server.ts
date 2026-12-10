@@ -863,6 +863,8 @@ if (args.includes('--http')) {
         if (process.env.SEAMS_LEGACY_ONLY === '1' || (await isLegacyRequest(req, body))) {
             const tag = sid ? (sessions.get(sid)?.n ?? 0) : sessionCount + 1;
             for (const m of [body].flat()) logRecv(tag, m);
+            // sessionhdr scenario: which HTTP requests carry MCP-Session-Id (logs/caps-wire.log, when it exists).
+            if (existsSync(CAPS_LOG)) appendFileSync(CAPS_LOG, `HTTP ${req.method} ${[body].flat().map(m => (m as { method?: string; id?: unknown })?.method ?? ((m as { id?: unknown })?.id !== undefined ? 'response' : '-')).join(',')} sid=${sid ? 'yes' : 'no'}\n`);
             // A client MAY open the GET stream; without it the idle ping has no way to reach the client.
             if (req.method === 'GET' && sid) event(`recv pid=${tag} GET stream`);
             return legacy(req, body);
