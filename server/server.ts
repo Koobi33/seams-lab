@@ -780,7 +780,7 @@ const logRecv = (tag: number, m: unknown) => {
     const msg = (m ?? {}) as { id?: unknown; method?: string; params?: { name?: string; requestId?: unknown; reason?: string } };
     if (msg.method === 'subscriptions/listen') lastListenId = msg.id;
     // caps scenario: every method on the wire, when logs/caps-wire.log exists (env may not reach a client-spawned server).
-    if (msg.method && existsSync(CAPS_LOG)) appendFileSync(CAPS_LOG, `${msg.method}${msg.method === 'subscriptions/listen' ? ' ' + JSON.stringify(msg.params) : ''}\n`);
+    if (msg.method && existsSync(CAPS_LOG)) appendFileSync(CAPS_LOG, `${msg.method}${msg.method === 'subscriptions/listen' ? ' ' + JSON.stringify(msg.params) : ''}${msg.method === 'tools/call' ? ' token=' + JSON.stringify((msg.params as { _meta?: { progressToken?: unknown } })?._meta?.progressToken ?? null) : ''}\n`);
     // The 2026-07-28 era opens with server/discover instead of initialize.
     if (msg.method === 'initialize' || msg.method === 'server/discover') event(`recv pid=${tag} ${msg.method} id=${JSON.stringify(msg.id)}`);
     else if (msg.method === 'tools/call') event(`recv pid=${tag} tools/call id=${JSON.stringify(msg.id)} tool=${msg.params?.name}`);
