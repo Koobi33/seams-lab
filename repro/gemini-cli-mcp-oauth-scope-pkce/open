@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for macOS `open`: follow the authorization URL like a browser would (AS redirects to the local callback).
+echo "$1" >> "$OPEN_LOG"
+(curl -s -o /dev/null -L "$1" &)
