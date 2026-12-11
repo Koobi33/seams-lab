@@ -1,0 +1,23 @@
+// Copy into <ragflow>/internal/mcp/client/ and run:
+//   RAGFLOW_REPRO_URL=http://127.0.0.1:8767/mcp go test ./internal/mcp/client -run TestReproFetchToolsPagination -v
+package mcpclient
+
+import (
+	"net/http"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestReproFetchToolsPagination(t *testing.T) {
+	defer allowLoopbackForTests(t)()
+	tools, err := FetchTools(t.Context(), FetchOptions{URL: os.Getenv("RAGFLOW_REPRO_URL"), ServerType: TransportStreamableHTTP, HTTPClient: http.DefaultClient, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	t.Logf("FetchTools returned %d tools: %v", len(tools), names)
+}
