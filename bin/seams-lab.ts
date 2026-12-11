@@ -1950,6 +1950,9 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     const before = new Set(await descendants());
     const cellMs = 4 * capMs;
     let timer: NodeJS.Timeout | undefined;
+    // paging needs the two-page server; cells run one at a time, so swapping SERVER for the cell is safe.
+    const saved = { ...SERVER };
+    if (scenario === 'paging' && !process.env.SEAMS_SERVER_CMD) Object.assign(SERVER, { command: process.execPath, args: [path.join(ROOT, 'server/paged_server.mjs')] });
     try {
         return await Promise.race([
             runCell(clientName, scenario, capMs),
@@ -1957,6 +1960,7 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
         ]);
     } finally {
         clearTimeout(timer);
+        Object.assign(SERVER, saved);
         for (const pid of await descendants()) if (!before.has(pid)) try { process.kill(pid, 'SIGKILL'); } catch {}
     }
 }
@@ -2603,7 +2607,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     }
 }
 
-export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct', 'elicit', 'future', 'mrtr'];
+export const SCENARIOS = ['errors', 'cancel', 'hang', 'big', 'exit', 'restart', 'parallel', 'long', 'session', 'struct', 'elicit', 'future', 'mrtr', 'paging'];
 // Names used in the hunt rotation (config/hunt.txt in the ops repo).
 export const ALIASES: Record<string, string> = { timeout: 'hang', crash: 'exit' };
 
