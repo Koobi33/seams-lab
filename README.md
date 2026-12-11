@@ -89,6 +89,21 @@ Same MCP server, same scenario, default client settings unless noted.
 
 Empty cells: not run yet.
 
+### Apps with their own MCP client code
+
+Products that speak MCP through their own transport or wrapper code, not only through an SDK. Checked by reading the client and running the reproduction in [repro/](repro/).
+
+| App | What was checked | Result |
+|---|---|---|
+| PraisonAI 1.9.0 | tool result with several content blocks, `isError` | only the first block reached the agent; SSE and WS reported `isError` as success (fixed in PraisonAI#7490) |
+| Dify | `MCP-Protocol-Version` header after `initialize` | not sent on Streamable HTTP (langgenius/dify#48388) |
+| RAGFlow v1.1.0 | `tools/list` with `nextCursor` (5 tools, 2 per page) | 2 of 5 tools on HTTP and SSE (infiniflow/ragflow#23520) |
+| AutoGPT (master, dev) | `tools/list` with `nextCursor` | 2 of 5 tools (Significant-Gravitas/AutoGPT#18047) |
+| Langflow / lfx 1.14.0 | `tools/list` with `nextCursor` | 2 of 5 tools, stdio and HTTP (langflow-ai/langflow#17015) |
+| dspy 3.5.0 | 13 matrix scenarios | follows the Python SDK; nothing app-specific |
+| OpenAI Agents JS 0.23.2, Microsoft Agent Framework 1.27.0 | 36 matrix scenarios | match the SDKs they wrap except where noted in [logs/](logs/) |
+| Open WebUI, LocalAI, agno | client code read | no issues found in these checks |
+
 ## Related
 
 [mcp-tollgate](https://github.com/Koobi33/mcp-tollgate) is an MCP gateway that guards an agent against these failure classes in production: duplicate side effects, tool-call loops, changed tool definitions, plus human approval and a trace of every call.
