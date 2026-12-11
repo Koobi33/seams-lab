@@ -2170,6 +2170,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
     // logging / logginglegacy (2025 era forced) / loggingnone (2025 era, server without the logging capability):
     // adapters with a log callback forward messages to events (SEAMS_LOGGING=1). completion / completionlegacy.
     if (scenario === 'cancelrace') Object.assign(timeoutEnv, { SEAMS_STRAY_CANCEL: '1', SEAMS_LEGACY_ONLY: '1' });
+    if (scenario === 'stderrflood') Object.assign(timeoutEnv, { SEAMS_STDERR_FLOOD: '1', SEAMS_LEGACY_ONLY: '1' });
     if (scenario === 'elicomplete') Object.assign(timeoutEnv, { SEAMS_STRAY_COMPLETE: '1', SEAMS_LEGACY_ONLY: '1', SEAMS_ELICIT: '1' });
     if (/^logging/.test(scenario)) Object.assign(timeoutEnv, { SEAMS_LOGGING: '1', ...(scenario !== 'logging' && { SEAMS_LEGACY_ONLY: '1' }), ...(scenario === 'loggingnone' && { SEAMS_NO_LOGGING: '1' }) });
     // resblob: resources/read edge cases (blobs, two contents, template, misses); not in the nightly SCENARIOS.
@@ -2217,12 +2218,12 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
             const outcome = r.state !== 'resolved' ? describe(r) : found(r.value) ? 'round-trips intact' : `changed: ${JSON.stringify(r.value).slice(0, 160)}`;
             return { ...base, outcome, durationMs: r.durationMs, detail: { r, server: server.split('\n').filter(l => l.includes('weather')).slice(0, 3) } };
         }
-        if (scenario === 'cancelrace' || scenario === 'elicomplete') {
+        if (scenario === 'cancelrace' || scenario === 'elicomplete' || scenario === 'stderrflood') {
             // Each result is preceded by a stray notifications/cancelled and a response to an unknown id (server.ts).
             const rs = [];
             for (let i = 0; i < 3; i++) rs.push(await settle(client.call('weather', { city: `race-${i}` }), Math.min(capMs, 15_000)));
             const ok = rs.filter(r => r.state === 'resolved' && errorShape(r.value) === 'success').length;
-            return { ...base, outcome: ok === rs.length ? (scenario === 'cancelrace' ? 'ignores stray cancel and response' : 'ignores unknown elicitation/complete') : `${ok}/${rs.length} calls ok: ${describe(rs.find(r => !(r.state === 'resolved' && errorShape(r.value) === 'success'))!)}`, durationMs: rs.reduce((a, r) => a + r.durationMs, 0), detail: rs };
+            return { ...base, outcome: ok === rs.length ? ({ cancelrace: 'ignores stray cancel and response', elicomplete: 'ignores unknown elicitation/complete', stderrflood: 'survives stderr flood' } as Record<string, string>)[scenario] : `${ok}/${rs.length} calls ok: ${describe(rs.find(r => !(r.state === 'resolved' && errorShape(r.value) === 'success'))!)}`, durationMs: rs.reduce((a, r) => a + r.durationMs, 0), detail: rs };
         }
         if (scenario === 'hang') {
             const r = await settle(client.call('fail', { mode: 'hang' }), capMs);

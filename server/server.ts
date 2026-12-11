@@ -1,6 +1,6 @@
 // seams-lab MCP server (MCP TS SDK v2). stdio by default, Streamable HTTP with --http [--port N].
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, writeSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
@@ -947,6 +947,13 @@ if (args.includes('--http')) {
             return send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: stray, reason: 'seams-lab stray' } } as never)
                 .then(() => send({ jsonrpc: '2.0', id: stray, result: {} } as never))
                 .then(() => send(m, o));
+        }
+        // stderrflood: 256 KB of error-looking stderr before each tool result, written blocking (writeSync), so a client
+        // that pipes stderr and never reads it stalls the server once the pipe buffer is full.
+        if (process.env.SEAMS_STDERR_FLOOD === '1' && (m as { result?: { content?: unknown } }).result?.content) {
+            const chunk = 'ERROR Traceback (most recent call last): seams-lab stderr noise, not a failure\n'.repeat(3300);
+            writeSync(2, chunk);
+            event('wrote 256 KB stderr');
         }
         // elicomplete: an elicitation/complete for an elicitationId the server never issued; clients MUST ignore it.
         if (process.env.SEAMS_STRAY_COMPLETE === '1' && (m as { result?: { content?: unknown } }).result?.content) {
