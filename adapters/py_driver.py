@@ -893,6 +893,28 @@ async def open_agentscope():
 DUP = server_cmd.get("dup") if isinstance(server_cmd, dict) else None
 
 
+async def open_praisonai():
+    # PraisonAI's MCP is synchronous (its own runner thread); it gives the agent plain callables from get_tools().
+    # Its stdio env is a safe baseline plus explicit env, so the scenario's SEAMS_* switches are passed explicitly.
+    from praisonaiagents.mcp import MCP
+
+    if isinstance(server_cmd, dict):
+        mcp = await asyncio.to_thread(lambda: MCP(server_cmd["url"], **({"timeout": TIMEOUT} if TIMEOUT else {})))
+    else:
+        own = {k: v for k, v in env.items() if k.startswith("SEAMS_")}
+        mcp = await asyncio.to_thread(lambda: MCP(command=server_cmd[0], args=server_cmd[1:], env=own, **({"timeout": TIMEOUT} if TIMEOUT else {})))
+    tools = {getattr(t, "__name__", str(t)): t for t in mcp.get_tools()}
+    LISTED.update(tools)
+
+    async def call(name, args):
+        return {"text": str(await asyncio.to_thread(lambda: tools[name](**args)))}
+
+    async def close():
+        await asyncio.to_thread(mcp.shutdown)
+
+    return md.version("praisonaiagents"), call, close
+
+
 async def open_dspy():
     # dspy bridges tools only: the app owns the MCP session (mcp v2 Client) and wraps each tool with Tool.from_mcp_tool.
     import dspy
@@ -1395,7 +1417,7 @@ async def run_dup():
 async def main():
     if DUP:
         return await run_dup()
-    version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel, "agent-framework": open_agent_framework, "dspy": open_dspy}[client_name]()
+    version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel, "agent-framework": open_agent_framework, "dspy": open_dspy, "praisonai": open_praisonai}[client_name]()
     extras = more[0] if more else {}
     if LISTED and "tools.list" not in extras:
         extras["tools.list"] = lambda: list_tools(LISTED)
