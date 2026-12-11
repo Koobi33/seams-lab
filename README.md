@@ -102,7 +102,7 @@ Products that speak MCP through their own transport or wrapper code, not only th
 | Langflow / lfx 1.14.0 | `tools/list` with `nextCursor` | 2 of 5 tools, stdio and HTTP (langflow-ai/langflow#17015) |
 | dspy 3.5.0 | 13 matrix scenarios | follows the Python SDK; nothing app-specific |
 | OpenAI Agents JS 0.23.2, Microsoft Agent Framework 1.27.0 | 36 matrix scenarios | match the SDKs they wrap except where noted in [logs/](logs/) |
-| Open WebUI, LocalAI, agno | client code read | no issues found in these checks |
+| Open WebUI, LocalAI, agno, magpie, FreeHand, rakazo | client code read (pagination, version header, content blocks) | no issues found in these checks |
 
 ## Related
 
