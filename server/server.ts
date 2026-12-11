@@ -955,6 +955,11 @@ if (args.includes('--http')) {
             writeSync(2, chunk);
             event('wrote 256 KB stderr');
         }
+        // strayprogress: notifications/progress for a token no request carries; receivers ignore unknown tokens.
+        if (process.env.SEAMS_STRAY_PROGRESS === '1' && (m as { result?: { content?: unknown } }).result?.content) {
+            event('sent stray progress');
+            return send({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: `seams-unknown-${Date.now()}`, progress: 1, total: 2 } } as never).then(() => send(m, o));
+        }
         // elicomplete: an elicitation/complete for an elicitationId the server never issued; clients MUST ignore it.
         if (process.env.SEAMS_STRAY_COMPLETE === '1' && (m as { result?: { content?: unknown } }).result?.content) {
             event('sent stray elicitation/complete');
