@@ -893,6 +893,37 @@ async def open_agentscope():
 DUP = server_cmd.get("dup") if isinstance(server_cmd, dict) else None
 
 
+async def open_dspy():
+    # dspy bridges tools only: the app owns the MCP session (mcp v2 Client) and wraps each tool with Tool.from_mcp_tool.
+    import dspy
+    from mcp import Client, StdioServerParameters
+
+    target = server_cmd["url"] if isinstance(server_cmd, dict) else StdioServerParameters(command=server_cmd[0], args=server_cmd[1:], env=env)
+    client = Client(target, read_timeout_seconds=TIMEOUT)
+    await client.__aenter__()
+    listed = await client.list_tools()
+    tools = {}
+    for t in listed.tools:
+        try:
+            tools[t.name] = dspy.Tool.from_mcp_tool(client, t)
+        except TypeError:  # type unions ("type": [..]) crash the bridge on dspy 3.5.0 (stanfordnlp/dspy PR #10426); skip that tool
+            pass
+    LISTED.update(tools)
+
+    async def call(name, args):
+        try:
+            return {"text": str(await tools[name].acall(**args))}
+        except RuntimeError as e:
+            if str(e).startswith("Failed to call a MCP tool"):
+                return {"status": "error", "text": str(e)}
+            raise
+
+    async def close():
+        await client.__aexit__(None, None, None)
+
+    return md.version("dspy"), call, close
+
+
 async def open_agent_framework():
     """Microsoft Agent Framework (agent-framework-core). Calls go through _auto_invoke_function, the step the agent's
     function-invocation loop runs per tool call (default config: include_detailed_errors=False), so the value is the
@@ -1364,7 +1395,7 @@ async def run_dup():
 async def main():
     if DUP:
         return await run_dup()
-    version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel, "agent-framework": open_agent_framework}[client_name]()
+    version, call, close, *more = await {"agentscope": open_agentscope, "langchain-py": open_langchain_py, "mcp-use": open_mcp_use,"pydantic-ai": open_pydantic_ai, "openai-agents": open_openai_agents, "adk": open_adk, "crewai": open_crewai, "llamaindex": open_llamaindex, "smolagents": open_smolagents, "agno": open_agno, "semantic-kernel": open_semantic_kernel, "haystack": open_haystack, "openhands": open_openhands, "strands": open_strands, "camel": open_camel, "agent-framework": open_agent_framework, "dspy": open_dspy}[client_name]()
     extras = more[0] if more else {}
     if LISTED and "tools.list" not in extras:
         extras["tools.list"] = lambda: list_tools(LISTED)

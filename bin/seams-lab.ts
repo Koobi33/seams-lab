@@ -146,7 +146,7 @@ const PY = process.env.SEAMS_PY ?? (existsSync(path.join(ROOT, '.venv-py/bin/pyt
 // CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), so it gets its own venv when present.
 // Some clients need their own venv: CrewAI needs Python 3.12 (tiktoken has no 3.14 wheel), and
 // smolagents 1.26 (mcpadapt) breaks with mcp 2.x until the fix on main ships.
-const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands', camel: '.venv-camel', 'langchain-py': '.venv-lcpy', 'mcp-use': '.venv-mcpuse', agentscope: '.venv-agentscope', 'agent-framework': '.venv-maf' };
+const OWN_VENV: Record<string, string> = { crewai: '.venv-crew', smolagents: '.venv-smol', 'semantic-kernel': '.venv-sk', openhands: '.venv-oh', strands: '.venv-strands', camel: '.venv-camel', 'langchain-py': '.venv-lcpy', 'mcp-use': '.venv-mcpuse', agentscope: '.venv-agentscope', 'agent-framework': '.venv-maf', dspy: '.venv-dspy' };
 const pyFor = (name: string) => {
     const own = OWN_VENV[name] && path.join(ROOT, OWN_VENV[name], 'bin/python');
     return process.env.SEAMS_PY ?? (own && existsSync(own) ? own : PY);
@@ -195,6 +195,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
     crewai: pyDriver('crewai'),
     llamaindex: pyDriver('llamaindex'),
     agno: pyDriver('agno'),
+    dspy: pyDriver('dspy'),
     haystack: pyDriver('haystack'),
     strands: pyDriver('strands'),
     camel: pyDriver('camel'),
