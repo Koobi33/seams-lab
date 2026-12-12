@@ -25,6 +25,13 @@ async def task_required(seconds: int = 1) -> str:
     await asyncio.sleep(seconds)
     return f"task finished {seconds}s"
 
+# fail scenario: the task itself fails; the client should surface the error text.
+@mcp.tool(task=True)
+async def fail_task(seconds: int = 1) -> str:
+    """Fails after N seconds as an MCP task."""
+    await asyncio.sleep(seconds)
+    raise ValueError("disk quota exceeded in fail_task")
+
 if __name__ == "__main__":
     if "--http" in sys.argv:
         mcp.run(transport="http", port=int(sys.argv[sys.argv.index("--http") + 1]))

@@ -93,6 +93,10 @@ Empty cells: not run yet.
 
 `paging` is part of the nightly matrix (server/paged_server.mjs; the tool the model needs is only on page 2). 2026-12-11, 32 clients: 23 find it. Missing it: llamaindex 0.7.0, dspy 3.5.0, haystack 3.0.0, camel 0.2.90 (camel-ai/camel#4593), mcp-use 1.7.1 (Python), agentscope 2.0.13, smolagents 1.26.0, adk 2.16.1, gemini-cli 0.73.0.
 
+### MCP Tasks (SEP-2663)
+
+2026-12-12, Mastra `MCPClient` 2.13.0 with `tasks: true`, FastMCP 4.2.7 task server over HTTP (`npx tsx probes/mastra-tasks.ts <ok|abort|restart|required|fail>`): the task completes; abort stops it on the server; a failed task reaches the caller with its error text; a `required` task tool works; after a server restart the poll fails at once with "Task ... not found". Without `tasks: true` the client sees a clear error for `required` tools (2026-12-05, 20 clients).
+
 ### Apps with their own MCP client code
 
 Products that speak MCP through their own transport or wrapper code, not only through an SDK. Checked by reading the client and running the reproduction in [repro/](repro/).
