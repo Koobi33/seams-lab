@@ -108,6 +108,7 @@ Products that speak MCP through their own transport or wrapper code, not only th
 | RAGFlow v1.1.0 | `tools/list` with `nextCursor` (5 tools, 2 per page) | 2 of 5 tools on HTTP and SSE (infiniflow/ragflow#23520) |
 | AutoGPT (master, dev) | `tools/list` with `nextCursor` | 2 of 5 tools (Significant-Gravitas/AutoGPT#18047) |
 | Langflow / lfx 1.14.0 | `tools/list` with `nextCursor` | 2 of 5 tools, stdio and HTTP (langflow-ai/langflow#17015) |
+| FastGPT v4.18.1, main | `tools/list` with `nextCursor` | 2 of 5 tools ([repro](repro/fastgpt-mcp-tools-pagination)) |
 | dspy 3.5.0 | 13 matrix scenarios | follows the Python SDK; nothing app-specific |
 | OpenAI Agents JS 0.23.2, Microsoft Agent Framework 1.27.0 | 36 matrix scenarios | match the SDKs they wrap |
 | Open WebUI, LocalAI, agno, magpie, FreeHand, rakazo | client code read (pagination, version header, content blocks) | no issues found in these checks |
