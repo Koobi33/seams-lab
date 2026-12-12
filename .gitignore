@@ -22,3 +22,4 @@ tasks-server.log
 adapters/go-driver/go-driver
 .venv-agentscope/
 .venv-llama/
+.venv-pyt/
