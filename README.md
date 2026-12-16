@@ -112,9 +112,10 @@ Products that speak MCP through their own transport or wrapper code, not only th
 | qwen-code 0.29.10, main | `prompts/list`, `resources/list` with `nextCursor` (2025 protocol) | 2 of 5 prompts, 2 of 5 resources |
 | crush v1.0.0, main | `tools/list`, `prompts/list` with `nextCursor` | 2 of 5 tools, 2 of 5 prompts |
 | Agent Zero v2.16, main, v3 | `tools/list` with `nextCursor` | 2 of 5 tools (agent0ai/agent-zero#2129) |
+| LangBot v4.12.3, master | `tools/list` with `nextCursor` | 2 of 5 tools (langbot-app/LangBot#3682) |
 | dspy 3.5.0 | 13 matrix scenarios | follows the Python SDK; nothing app-specific |
 | OpenAI Agents JS 0.23.2, Microsoft Agent Framework 1.27.0 | 36 matrix scenarios | match the SDKs they wrap |
-| Open WebUI, LocalAI, agno, magpie, FreeHand, rakazo, VS Code | client code read (pagination, version header, content blocks) | no issues found in these checks |
+| Open WebUI, LocalAI, agno, magpie, FreeHand, rakazo, VS Code, Kilo Code | client code read (pagination, version header, content blocks) | no issues found in these checks |
 
 ## Related
 
