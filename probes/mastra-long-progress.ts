@@ -1,5 +1,5 @@
 import { MCPClient } from '@mastra/mcp';
-const LAB = '/Users/dsuchkov/OpenSourcer/work/seams-lab-public';
+const LAB = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const mcp = new MCPClient({ id: 'long' + Date.now(), servers: { lab: { command: 'npx', args: ['tsx', `${LAB}/server/server.ts`], enableProgressTracking: true } } });
 let progress = 0;
 await mcp.progress.onUpdate?.('lab', () => void progress++).catch?.(() => {});
