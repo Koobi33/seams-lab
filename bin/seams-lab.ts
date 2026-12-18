@@ -1990,6 +1990,8 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     const saved = { ...SERVER };
     // futureblock: SDK-free server, so the unknown block reaches the client as sent (server/future_server.mjs).
     if (scenario === 'futureblock' && !process.env.SEAMS_SERVER_CMD) Object.assign(SERVER, { command: process.execPath, args: [path.join(ROOT, 'server/future_server.mjs')] });
+    // compat-*: same SDK-free server with one forward-compatibility quirk (compat-none is the control).
+    if (scenario.startsWith('compat-') && !process.env.SEAMS_SERVER_CMD) Object.assign(SERVER, { command: process.execPath, args: [path.join(ROOT, 'server/future_server.mjs'), '--compat', scenario.slice(7)] });
     if (scenario === 'paging' && !process.env.SEAMS_SERVER_CMD) Object.assign(SERVER, { command: process.execPath, args: [path.join(ROOT, 'server/paged_server.mjs')] });
     try {
         return await Promise.race([
@@ -2338,6 +2340,21 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
             const token = !tokenLine ? 'unknown' : /progress token: none/.test(tokenLine) ? 'none' : 'sent';
             const outcome = token === 'none' ? `${ended}, no progress token` : ended;
             return { ...base, outcome, durationMs: r.durationMs, detail: { ...r, progressToken: token, server } };
+        }
+        if (scenario.startsWith('compat-')) {
+            // The tool and, where the client exposes it, resources/read must still return "known text";
+            // for compat-notify the server also logs any response the client sends to its notification (spec: MUST NOT).
+            const tool = await settle(client.call('compat_tool', {}), Math.min(capMs, 30_000));
+            const ok = (r: Settled) => (r.state === 'resolved' && JSON.stringify(r.value).includes('known text') ? 'ok' : `lost (${describe(r).slice(0, 70)})`);
+            const read = client.extra?.['resources.read'];
+            const res = read ? await settle(read('lab://compat'), Math.min(capMs, 30_000)) : undefined;
+            const get = client.extra?.['prompts.get'];
+            const pg = get ? await settle(get(JSON.stringify({ name: 'pg_compat', arguments: {} })), Math.min(capMs, 30_000)) : undefined;
+            await new Promise(r => setTimeout(r, 500));
+            const server = existsSync(eventLog) ? readFileSync(eventLog, 'utf8').trim().split('\n') : [];
+            const answered = server.some(l => l.startsWith('client sent a response'));
+            const outcome = `tool: ${ok(tool)}; resource: ${res ? ok(res) : 'no resources API'}; prompt: ${pg ? ok(pg) : 'no prompts API'}${scenario === 'compat-notify' ? `; ${answered ? 'answered the notification' : 'no reply to notification'}` : ''}`;
+            return { ...base, outcome, durationMs: tool.durationMs + (res?.durationMs ?? 0), detail: { tool, res, pg, server } };
         }
         if (scenario === 'future') {
             const one = async (tool: string) => {

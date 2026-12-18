@@ -23,3 +23,4 @@ adapters/go-driver/go-driver
 .venv-agentscope/
 .venv-llama/
 .venv-pyt/
+probes/tmp/
