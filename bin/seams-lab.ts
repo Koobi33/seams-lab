@@ -1674,6 +1674,42 @@ async function runResBlob(client: Client, base: Omit<Result, 'outcome' | 'durati
     return { ...base, outcome, durationMs: [a, b, c, d].reduce((n, x) => n + x.r.durationMs, 0), detail: { ...detail, rawTemplateUri: raw, server: readServer().filter(l => l.startsWith('resblob')) } };
 }
 
+// futureblock scenario (MCP spec #3624, SEP draft): how a client handles a content block of unknown type.
+// (a) future_block_only: only {type: x_future_block}; (b) future_block: text "known text" + unknown block (text fallback);
+// (c) prompts/get pg_future: a text message + a message with the unknown block, pg_future_only: the unknown block alone.
+// Verdict per case: rejects (throws) / rejects (error to model) / drops block / passes block / hangs; plus whether the
+// fallback text "known text" reaches the caller (for agent adapters, the value is what the model gets).
+function futureVerdict(r: Settled, wantText: boolean): string {
+    if (r.state === 'pending') return 'hangs';
+    if (r.state === 'rejected') {
+        const e = r.error.replace(/\s+/g, ' ');
+        return /invalid_union|Invalid (tools\/call|prompts\/get) result|Invalid result for|x_future_block|validation/i.test(e) ? 'rejects (throws)' : `fails (${e.slice(0, 60)})`;
+    }
+    const text = JSON.stringify(r.value);
+    const known = text.includes('known text');
+    const block = text.includes('x_future_block');
+    const errorish = /invalid_union|Invalid (tools\/call|prompts\/get) result|Invalid result for|validation error/i.test(text) || (!known && !block && /"(status|isError)":\s*("error"|true)/.test(text));
+    const how = errorish ? 'rejects (error to model)' : block ? 'passes block' : wantText || known ? 'drops block' : `empty (${text.slice(0, 50)})`;
+    return wantText ? `${how}, fallback ${known ? 'seen' : 'lost'}` : how;
+}
+async function runFutureBlock(client: Client, base: Omit<Result, 'outcome' | 'durationMs' | 'detail'>, capMs: number): Promise<Result> {
+    const detail: Record<string, Settled> = {};
+    let ms = 0;
+    const run = async (label: string, p: () => Promise<unknown>) => {
+        const r = await settle(p(), Math.min(capMs, 30_000));
+        ms += r.durationMs;
+        detail[label] = r;
+        return r;
+    };
+    const a = futureVerdict(await run('a', () => client.call('future_block_only', {})), false);
+    const b = futureVerdict(await run('b', () => client.call('future_block', {})), true);
+    const get = client.extra?.['prompts.get'];
+    const c = get
+        ? `${futureVerdict(await run('c', () => get(JSON.stringify({ name: 'pg_future', arguments: {} }))), true)}; c-only: ${futureVerdict(await run('c_only', () => get(JSON.stringify({ name: 'pg_future_only', arguments: {} }))), false)}`
+        : 'no prompts API';
+    return { ...base, outcome: `a: ${a}; b: ${b}; c: ${c}`, durationMs: ms, detail };
+}
+
 // promptget scenario (SEAMS_PROMPTGET=1), spec 2025-11-25 server/prompts: prompts/get takes a name and string
 // arguments; messages carry role user|assistant and one content block each (text, image, audio, embedded resource with
 // text or blob, resource_link); an unknown name or a missing required argument is -32602. Every get goes through the
@@ -1952,6 +1988,8 @@ export async function runScenario(clientName: string, scenario: string, capMs = 
     let timer: NodeJS.Timeout | undefined;
     // paging needs the two-page server; cells run one at a time, so swapping SERVER for the cell is safe.
     const saved = { ...SERVER };
+    // futureblock: SDK-free server, so the unknown block reaches the client as sent (server/future_server.mjs).
+    if (scenario === 'futureblock' && !process.env.SEAMS_SERVER_CMD) Object.assign(SERVER, { command: process.execPath, args: [path.join(ROOT, 'server/future_server.mjs')] });
     if (scenario === 'paging' && !process.env.SEAMS_SERVER_CMD) Object.assign(SERVER, { command: process.execPath, args: [path.join(ROOT, 'server/paged_server.mjs')] });
     try {
         return await Promise.race([
@@ -2591,6 +2629,7 @@ async function runCell(clientName: string, scenario: string, capMs: number): Pro
         if (/^completion/.test(scenario)) return await runCompletion(client, base, eventLog);
         if (scenario === 'resblob') return await runResBlob(client, base, eventLog, capMs);
         if (scenario === 'promptget') return await runPromptGet(client, base, eventLog, capMs);
+        if (scenario === 'futureblock') return await runFutureBlock(client, base, capMs);
         if (scenario === 'toolmeta') return await runToolMeta(client, base, eventLog, capMs);
         if (/^srvcancel/.test(scenario)) return await runSrvCancel(client, base, eventLog, stderrFile);
         if (scenario === 'elicit') {
