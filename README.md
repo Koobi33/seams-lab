@@ -91,7 +91,7 @@ Empty cells: not run yet.
 
 ### `tools/list` in two pages
 
-`paging` is part of the nightly matrix (server/paged_server.mjs; the tool the model needs is only on page 2). 2026-12-11, 32 clients: 23 find it. Missing it: llamaindex 0.7.0, dspy 3.5.0, haystack 3.0.0, camel 0.2.90 (camel-ai/camel#4593), mcp-use 1.7.1 (Python), agentscope 2.0.13, smolagents 1.26.0, gemini-cli 0.73.0. Fixed since: adk 2.17.0 (2026-12-17).
+`paging` is part of the nightly matrix (server/paged_server.mjs; the tool the model needs is only on page 2). 2026-12-11, 32 clients: 23 find it. Missing it: llamaindex 0.7.0, dspy 3.5.0, camel 0.2.90 (camel-ai/camel#4593), mcp-use 1.7.1 (Python), agentscope 2.0.13, smolagents 1.26.0, gemini-cli 0.73.0. Fixed since: adk 2.17.0 (2026-12-17), haystack 3.1.0 (2026-12-18).
 
 ### MCP Tasks (SEP-2663)
 
