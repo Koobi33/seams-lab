@@ -139,6 +139,7 @@ Any publicly released client can be added by a pull request that brings an adapt
 ### Alternatives considered
 
 - **Self-reported tables** (the removed clients page, the Extension Support Matrix). Cheap and broad, and they will stay useful for coverage. Cells cannot be reproduced, so they cannot carry a deprecation argument.
+- **canimcp.dev** ([blues/canimcp](https://github.com/blues/canimcp)), a community site built on the first revision of this proposal. It records declared or reported support per client (hand-curated, imported from apify/mcp-client-capabilities, or submitted), covers desktop apps this proposal cannot run, and can ingest conformance reports. Its cells are support claims with a source and date. Measured cells from this process could be one more source for it.
 - **A declared client capability schema** ([registry#718](https://github.com/modelcontextprotocol/registry/issues/718)). It makes declarations structured. Declarations are what section 3 of Motivation shows to be unreliable.
 - **A separate set of statuses** (the first revision of this proposal had `pass`, `fail`, `not-applicable`, `adapter-error`). It duplicated what conformance already defines and left the matrix to decide what counts as a failure. Reusing conformance severity removes both problems.
 - **Usage telemetry.** Not available, and collecting it raises privacy questions this proposal does not need to answer.
@@ -181,7 +182,7 @@ None. The proposal adds a process and a data source and changes no protocol beha
 
 ## Open Questions
 
-1. Where should the matrix live: a new repository in the organization, or a directory in the conformance repository?
+1. Where should the matrix live: a new repository in the organization, a directory in the conformance repository, or an existing community site such as canimcp.dev?
 2. Which group sponsors it: the SDK Working Group, whose scope includes conformance integration, or the Core Maintainers, who own the feature lifecycle policy?
 3. Who hosts the harness URL for manual runs?
 4. Should scenarios that only matter for hosts and frameworks, not SDKs, live in the conformance repository? If not, they live in the matrix repository in the same check format.
