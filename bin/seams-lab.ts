@@ -1038,6 +1038,8 @@ async function runVersion(clientName: string, make: (env: Record<string, string>
 // srvcancel: a slow handler that ran to its end leaves a line in the event log (absent when the client stopped it).
 const handlerDone = (kind: string, c: string) => c === 'slow' && process.env.SEAMS_HANDLER_LOG && appendFileSync(process.env.SEAMS_HANDLER_LOG, `handler done ${kind} slow\n`);
 export async function elicitAnswer(params: { message?: string; mode?: string }): Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }> {
+    // conformance elicitation-defaults: accept with empty content, the client is expected to fill in schema defaults.
+    if (process.env.SEAMS_ELICIT_EMPTY) return { action: 'accept', content: {} };
     const [, c = '', tag = '', delay = '0'] = /seams-case=(\w+) tag=(\w+) delay=(\d+)/.exec(params.message ?? '') ?? [];
     await new Promise(r => setTimeout(r, Number(delay)));
     handlerDone('elicitation', c);
