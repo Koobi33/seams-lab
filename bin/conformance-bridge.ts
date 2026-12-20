@@ -23,6 +23,8 @@ const elicit = /elicitation.*defaults/.test(scenario);
 const env: Record<string, string> = elicit ? { SEAMS_ELICIT: '1' } : {};
 if (elicit) process.env.SEAMS_ELICIT_EMPTY = '1';
 
+// The revision the runner targets; adapters map it onto the client's own option (openai-agents-js has none).
+if (process.env.MCP_CONFORMANCE_PROTOCOL_VERSION) process.env.SEAMS_PROTOCOL_VERSION = process.env.MCP_CONFORMANCE_PROTOCOL_VERSION;
 const client = await make(env, { url });
 let code = 0;
 try {

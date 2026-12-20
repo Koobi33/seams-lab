@@ -157,6 +157,9 @@ const pyDriver = (name: string) => (env: Record<string, string>, target?: Target
 // A factory gets the env for the stdio server and, for HTTP scenarios, the server URL instead.
 // auth401: headers are static HTTP headers the adapter passes the way its framework takes them.
 export type Target = { url?: string; headers?: Record<string, string> };
+// SEAMS_PROTOCOL_VERSION (conformance bridge): the revision the runner asked for, mapped onto each client's own option.
+// A 2026-07-28-or-later revision pins it; an older one selects the legacy initialize handshake. Unset keeps the default.
+const pinVersion = (v = process.env.SEAMS_PROTOCOL_VERSION) => (v ? (v >= '2026-07-28' || v === 'draft' ? ({ pin: v === 'draft' ? '2026-07-28' : v } as const) : ('legacy' as const)) : undefined);
 export const CLIENTS: Record<string, (env: Record<string, string>, target?: Target) => Promise<Client>> = {
     // Build once: cargo build --release --manifest-path adapters/rmcp-driver/Cargo.toml
     // goose plays against a fake OpenAI-compatible model (adapters/goose.ts). SEAMS_GOOSE overrides the binary.
@@ -214,7 +217,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         const { MCPClient } = await import('@mcp-use/client');
         // roots: the server entry's "roots" list; session.setRoots changes it and notifies. sampling: onSampling.
         const lab = { ...(target?.url ? { url: target.url, headers: target.headers } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string>, stderr: 'ignore' }), ...(env.SEAMS_ELICIT && { onElicitation: elicitAnswer }), ...(env.SEAMS_SAMPLING && { onSampling: sampleAnswer }), ...(env.SEAMS_ROOTS_DIR && { roots: rootsOf([env.SEAMS_ROOTS_DIR]).map(({ uri, name }) => ({ uri, name })) }) };
-        const client = MCPClient.fromDict({ mcpServers: { lab } });
+        const client = MCPClient.fromDict({ mcpServers: { lab: { ...lab, ...(pinVersion() && { protocolNegotiation: pinVersion() }) } } });
         const session = await client.createSession('lab');
         const known = new Set(session.connector.tools.map(t => t.name));
         // subscribe: subscribeToResource/unsubscribeFromResource, updates through onNotification.
@@ -333,7 +336,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         };
         // logging: onMessage (per connection); setLoggingLevel is legacy-only, logLevel config is the 2026-07-28 opt-in.
         const logging = env.SEAMS_LOGGING && { onMessage: (m: { level: string; logger?: string; data?: unknown }) => void events.push({ kind: 'log', ...m }), ...(env.SEAMS_LOG_LEVEL && { logLevel: env.SEAMS_LOG_LEVEL }) };
-        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }), ...subscribe, ...logging, ...(process.env.SEAMS_ELICIT_LC === 'legacy' && { mode: 'legacy', onElicitation: (req: never) => elicitAnswer(req) as never }) } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        const client = new MultiServerMCPClient({ mcpServers: { lab: { ...lab, ...(env.SEAMS_PROGRESS_RESET && { onProgress: () => {} }), ...subscribe, ...logging, ...(pinVersion() && { mode: pinVersion() === 'legacy' ? 'legacy' : 'modern' }), ...(process.env.SEAMS_ELICIT_LC === 'legacy' && { mode: 'legacy', onElicitation: (req: never) => elicitAnswer(req) as never }) } }, ...(env.SEAMS_TIMEOUT_MS && { defaultToolTimeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries((await client.getTools()).map(t => [t.name.replace(/^lab__?/, ''), t]));
         // elicit2 on the default (auto/modern) config: elicitation is a LangGraph interrupt, answered by resuming the
         // graph with createMCPElicitationResume. SEAMS_ELICIT_LC=legacy uses mode "legacy" + onElicitation instead.
@@ -386,7 +389,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         // logging: the server entry's logger (server messages carry "[MCP SERVER LOG]"); serverLogLevel is the
         // per-request opt-in level (default info). Mastra has no setLevel and no completion API.
         const mastraEvents: SubEvent[] = [];
-        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(target?.url ? { url: new URL(target.url), requestInit: { headers: target.headers } } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }), ...(env.SEAMS_ELICIT && { inputRequests: ({ params }: { params: never }) => elicitAnswer(params) }), ...(env.SEAMS_LOGGING && { logger: (m: { message: string; level: string; details?: { logger?: string; data?: unknown } }) => /\[MCP SERVER LOG\]/.test(m.message) && void mastraEvents.push({ kind: 'log', level: m.level, logger: m.details?.logger, data: m.details?.data }) }), ...(env.SEAMS_LOG_LEVEL && { serverLogLevel: env.SEAMS_LOG_LEVEL }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
+        const mcp = new MCPClient({ id: `seams-${process.pid}-${Date.now()}`, servers: { lab: { ...(pinVersion() && { protocolVersion: pinVersion() === 'legacy' ? 'legacy' : process.env.SEAMS_PROTOCOL_VERSION === 'draft' ? '2026-07-28' : process.env.SEAMS_PROTOCOL_VERSION }), ...(target?.url ? { url: new URL(target.url), requestInit: { headers: target.headers } } : { ...SERVER, env: { ...process.env, ...env } as Record<string, string> }), ...(env.SEAMS_PROGRESS_RESET && { enableProgressTracking: true }), ...(env.SEAMS_ELICIT && { inputRequests: ({ params }: { params: never }) => elicitAnswer(params) }), ...(env.SEAMS_LOGGING && { logger: (m: { message: string; level: string; details?: { logger?: string; data?: unknown } }) => /\[MCP SERVER LOG\]/.test(m.message) && void mastraEvents.push({ kind: 'log', level: m.level, logger: m.details?.logger, data: m.details?.data }) }), ...(env.SEAMS_LOG_LEVEL && { serverLogLevel: env.SEAMS_LOG_LEVEL }) } as any }, ...(env.SEAMS_TIMEOUT_MS && { timeout: Number(env.SEAMS_TIMEOUT_MS) }) });
         const tools = Object.fromEntries(Object.entries(await mcp.listTools()).map(([k, t]) => [k.replace(/^lab_/, ''), t])) as Record<string, any>;
         return {
             version: versionOf('@mastra/mcp'),
@@ -522,7 +525,7 @@ export const CLIENTS: Record<string, (env: Record<string, string>, target?: Targ
         // roots: capabilities.roots + a roots/list handler (serves the 2026-07-28 embedded request too), sendRootsListChanged.
         let roots = env.SEAMS_ROOTS_DIR ? rootsOf([env.SEAMS_ROOTS_DIR]) : undefined;
         // sampling: capabilities.sampling (with tools) + a sampling/createMessage handler (serves the 2026-07-28 embedded request too).
-        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT || env.SEAMS_ROOTS || env.SEAMS_SAMPLING || env.SEAMS_LOGGING || env.SEAMS_COMPLETE ? { capabilities: { ...(env.SEAMS_ELICIT && { elicitation: { form: {} } }), ...(roots && { roots: { listChanged: true } }), ...(env.SEAMS_SAMPLING && { sampling: { tools: {} } }) }, versionNegotiation: { mode: 'auto' } } : undefined);
+        const client = new McpClient({ name: 'seams-lab', version: '0.1.0' }, env.SEAMS_ELICIT || env.SEAMS_ROOTS || env.SEAMS_SAMPLING || env.SEAMS_LOGGING || env.SEAMS_COMPLETE ? { capabilities: { ...(env.SEAMS_ELICIT && { elicitation: { form: {} } }), ...(roots && { roots: { listChanged: true } }), ...(env.SEAMS_SAMPLING && { sampling: { tools: {} } }) }, versionNegotiation: { mode: pinVersion() ?? 'auto' } } : pinVersion() && { versionNegotiation: { mode: pinVersion()! } });
         if (env.SEAMS_SAMPLING) client.setRequestHandler('sampling/createMessage', req => sampleAnswer(req.params as never) as never);
         // elicit2: one handler serves both eras (2026-07-28 inputRequired is fulfilled through it and retried).
         if (env.SEAMS_ELICIT) client.setRequestHandler('elicitation/create', req => elicitAnswer(req.params as never) as never);
