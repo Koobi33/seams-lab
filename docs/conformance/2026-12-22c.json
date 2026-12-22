@@ -9463,5 +9463,8 @@
   "os": "macOS 27.0.1 arm64",
   "runtime": "Node v26.13.1"
  },
- "adapterRepo": "https://github.com/Koobi33/seams-lab"
+ "adapterRepo": "https://github.com/Koobi33/seams-lab",
+ "corrections": [
+  "Correction, 2026-12-22 (later the same day): the `http-invalid-tool-headers` passes do not show that a client rejects tools with an invalid `x-mcp-header`. The adapter called only `valid_tool`, so the harness checks that the client never calls one of the eleven invalid tools passed whatever the client does with them. A pass here shows only that a valid tool stays callable next to invalid ones. The 2026-07-28 spec (server/tools.mdx, Streamable HTTP transport) says rejection means the client MUST exclude the invalid tool from the result of `tools/list`; a rerun that takes the tool names from the client's own tool list replaces these cells. Also: the 9 `json-schema-2020-12-preservation` cells marked as client failures (footnote 10) are observations, not failures: no normative text asks a client to hand the schema unchanged to the model. The next run labels them `design`, like the other conversions in footnote 8."
+ ]
 }

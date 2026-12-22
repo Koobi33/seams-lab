@@ -25,7 +25,7 @@ export type Run = {
   schema: string; date: string; environment: { os: string; runtime: string }; runs: number; runner: string; transport: string;
   harness: { repo: string; commit: string; version: string; localPatch?: string };
   adapterRepo: string; sdk?: string; scenarioSource: Record<string, string>;
-  notes: Record<string, { cause: string; text: string }>;
+  notes: Record<string, { cause: string; text: string }>; corrections?: string[];
   clients: { client: string; label: string; version: string; language: string }[];
   cells: Cell[];
 };
@@ -160,6 +160,7 @@ header { background: var(--dark); color: var(--dark-ink); padding: var(--m); }
 header .mark { font-weight: 600; font-size: 22px; letter-spacing: -0.03em; text-decoration: none; }
 h1 { font-size: clamp(30px, 4vw, 52px); font-weight: 600; letter-spacing: -0.04em; line-height: 1; margin: 48px 0 16px; }
 header p { max-width: 66ch; margin: 0 0 8px; color: #b6b5ad; }
+header p.correction { color: var(--dark-ink); border-left: 3px solid var(--accent); padding-left: 12px; }
 main { padding: var(--m); }
 h2 { font-size: 26px; letter-spacing: -0.02em; margin: 48px 0 12px; }
 p, li { max-width: 72ch; }
@@ -188,6 +189,7 @@ footer a { color: var(--ink); }
 <a class="mark" href="../">seams-lab</a>
 <h1>MCP client conformance, ${esc(r.date)}</h1>
 <p>${r.clients.length} MCP clients run through the client scenarios of the official harness (<a href="${esc(r.harness.repo)}">modelcontextprotocol/conformance</a> at <code>${r.harness.commit.slice(0, 7)}</code>). ${r.runs} runs; ${r.cells.every((c) => c.runs.agreed) ? 'each cell had the same outcome in every run' : `${r.cells.filter((c) => !c.runs.agreed).length} cells differed between runs (FLAKY)`}. ${n26} of ${r.clients.length} clients negotiate <code>2026-07-28</code>.</p>
+${(r.corrections ?? []).map((t) => `<p class="correction">${md2html(t)}</p>`).join('\n')}
 <p>Shaded cells did not pass. Yellow: the cause is in the client. Grey: the cause is elsewhere (our adapter, the scenario, harness mock, a feature the client does not have); the note says which. Clients are listed alphabetically.</p>
 </header>
 <main>

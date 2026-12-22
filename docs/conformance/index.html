@@ -17,6 +17,7 @@ header { background: var(--dark); color: var(--dark-ink); padding: var(--m); }
 header .mark { font-weight: 600; font-size: 22px; letter-spacing: -0.03em; text-decoration: none; }
 h1 { font-size: clamp(30px, 4vw, 52px); font-weight: 600; letter-spacing: -0.04em; line-height: 1; margin: 48px 0 16px; }
 header p { max-width: 66ch; margin: 0 0 8px; color: #b6b5ad; }
+header p.correction { color: var(--dark-ink); border-left: 3px solid var(--accent); padding-left: 12px; }
 main { padding: var(--m); }
 h2 { font-size: 26px; letter-spacing: -0.02em; margin: 48px 0 12px; }
 p, li { max-width: 72ch; }
@@ -45,6 +46,7 @@ footer a { color: var(--ink); }
 <a class="mark" href="../">seams-lab</a>
 <h1>MCP client conformance, 2026-12-22</h1>
 <p>31 MCP clients run through the client scenarios of the official harness (<a href="https://github.com/modelcontextprotocol/conformance">modelcontextprotocol/conformance</a> at <code>42652fa</code>). 2 runs; each cell had the same outcome in every run. 20 of 31 clients negotiate <code>2026-07-28</code>.</p>
+<p class="correction">Correction, 2026-12-22 (later the same day): the <code>http-invalid-tool-headers</code> passes do not show that a client rejects tools with an invalid <code>x-mcp-header</code>. The adapter called only <code>valid_tool</code>, so the harness checks that the client never calls one of the eleven invalid tools passed whatever the client does with them. A pass here shows only that a valid tool stays callable next to invalid ones. The 2026-07-28 spec (server/tools.mdx, Streamable HTTP transport) says rejection means the client MUST exclude the invalid tool from the result of <code>tools/list</code>; a rerun that takes the tool names from the client's own tool list replaces these cells. Also: the 9 <code>json-schema-2020-12-preservation</code> cells marked as client failures (footnote 10) are observations, not failures: no normative text asks a client to hand the schema unchanged to the model. The next run labels them <code>design</code>, like the other conversions in footnote 8.</p>
 <p>Shaded cells did not pass. Yellow: the cause is in the client. Grey: the cause is elsewhere (our adapter, the scenario, harness mock, a feature the client does not have); the note says which. Clients are listed alphabetically.</p>
 </header>
 <main>
