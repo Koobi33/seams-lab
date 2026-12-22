@@ -5,7 +5,7 @@ logs/
 target/
 .taste-skill/
 .venv-py/
-adapters/rmcp-driver/target/
+adapters/rmcp-driver/target
 .venv-crew/
 .venv-smol/
 .venv-sk/
