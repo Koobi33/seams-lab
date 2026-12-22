@@ -13,6 +13,9 @@ import os
 import sys
 from datetime import timedelta
 
+# The revision the conformance runner targets (set by bin/conformance-bridge.ts).
+MODERN = os.environ.get("SEAMS_PROTOCOL_VERSION") == "2026-07-28"
+
 client_name, server_cmd = sys.argv[1], json.loads(sys.argv[2])
 env = dict(os.environ)
 # timeoutcancel scenario: the client's own request timeout in seconds, passed through each framework's public option.
@@ -372,6 +375,9 @@ async def open_openai_agents():
 async def open_adk():
     # ADK runs tools inside an agent, so the driver plays the model: a scripted BaseLlm answers each
     # request with the calls the runner asked for and reads the function responses from the next one.
+    # conformance: 2026-07-28 is opt-in in ADK (experimental flag, off by default).
+    if MODERN:
+        os.environ["ADK_ENABLE_MCP_MODERN_PROTOCOL"] = "1"
     from google.adk.agents import LlmAgent
     from google.adk.models.base_llm import BaseLlm
     from google.adk.models.llm_response import LlmResponse
@@ -550,7 +556,8 @@ async def open_agno():
     from agno.tools.mcp import MCPTools
 
     if isinstance(server_cmd, dict):
-        tools = MCPTools(url=server_cmd["url"], transport="streamable-http", **hdr(), **opt("timeout_seconds"))
+        # conformance: Agno negotiates 2026-07-28 only with protocol_mode="auto" (default "legacy").
+        tools = MCPTools(url=server_cmd["url"], transport="streamable-http", **hdr(), **opt("timeout_seconds"), **({"protocol_mode": "auto"} if MODERN else {}))
     else:
         tools = MCPTools(command=" ".join(server_cmd), env=env, **opt("timeout_seconds"))
     await tools.connect()
