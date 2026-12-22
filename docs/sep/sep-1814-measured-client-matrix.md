@@ -79,15 +79,22 @@ Point 6 is handled by the matrix runner. Point 7 needs a harness change, because
 | `client`, `clientVersion` | client name and exact release, or a commit for main |
 | `sdk`, `sdkVersion` | the MCP SDK the client is built on, when it uses one |
 | `protocolVersion` | revision negotiated in the run |
+| `negotiation` | `default`, or `pinned` when the adapter set the revision |
 | `transport` | `stdio` or `streamable-http` |
-| `scenario`, `check` | conformance scenario and check id |
-| `status` | `SUCCESS`, `FAILURE`, `WARNING`, `INFO` or `SKIPPED`, plus `disputed` when a dispute is open |
-| `evidence` | the run's `checks.json` and wire log |
-| `harness` | conformance release used for the run |
+| `scenario`, `check` | conformance scenario and check id. A record may cover a whole scenario; it then lists the ids of the checks that failed |
+| `status` | `SUCCESS`, `FAILURE`, `WARNING`, `INFO` or `SKIPPED`; `NOT_SUPPORTED` when the client does not speak the revision; `NO_CHECKS` when the scenario ended without recording a check; plus `disputed` when a dispute is open |
+| `cause` | for every record that failed, warned or recorded no checks: `client`, `client-design`, `adapter`, `scenario`, `harness`, `feature-not-present`, or `unreviewed` until a person has looked at it |
+| `evidence` | the run's `checks.json` and wire log, and the upstream issue or pull request when there is one |
+| `harness` | conformance release or commit used for the run, and any local patch |
+| `adapter` | commit of the adapter that drove the client |
+| `runs` | number of consecutive runs, and whether they agreed |
+| `environment` | operating system and language runtime |
 | `runner` | `scheduled`, `vendor`, `community` or `manual` |
 | `date` | run date |
 
 Recording the SDK next to the client shows which layer a failure belongs to: if every client on one SDK version fails the same check, the fix belongs in the SDK.
+
+Only a record whose `cause` is `client` counts as a client failure. The wider run in the Reference Implementation shows why the field is needed: of 45 failing cells, 2 were caused by the client and 32 by a limit of our own adapter. The rest came from the scenario, the harness mock, a feature the client does not have, or a design choice. Without `cause`, all 45 would read as client bugs.
 
 ### 3. Runs
 
@@ -97,7 +104,7 @@ Recording the SDK next to the client shows which layer a failure belongs to: if 
 
    With one person-run chat per scenario, the harness can grade on its own: the revision and `protocolVersion`, declared capabilities and `clientInfo`, the `MCP-Protocol-Version` header and `_meta` keys, a `progressToken` on `tools/call`, whether a cursor is followed and whether a repeated cursor stops the loop, `notifications/cancelled` after the user presses Stop, the timeout and cancellation on a hung tool, how many times a `tools/call` is re-sent, reconnection after a closed stream, a 404 or a restart, answers to `roots/list`, sampling, elicitation and ping, `logging/setLevel`, and a fresh list after `list_changed`. It cannot see what the model received (error text, structured-only results, unknown content, large results); those stay manual.
 4. **Freshness.** A cell older than 90 days is shown as stale.
-5. **Adapter faults.** A run where the adapter crashed or could not drive the client is not published and is not counted against the client.
+5. **Adapter faults.** A run where the adapter crashed or could not start the client is not published. When the adapter drives the client but cannot complete one scenario, the record is published with `cause: adapter` and is not counted against the client.
 
 ### 4. Adapters and ownership
 
@@ -178,7 +185,7 @@ None. The proposal adds a process and a data source and changes no protocol beha
   The pilot shows the layer split from Motivation: LangChain and the bare client use the same SDK release, and only LangChain fails the retry check. LangChain and Mastra send `server/discover` first, while the bare client keeps the legacy default.
 
   It also showed what the runner must handle. In the first pass the bare client failed the 2026-07-28 checks because the bridge did not pass it the revision the harness asked for. Once the bridge passed it, all five clients passed `tools_call` and `request-metadata` at 2026-07-28 (point 6 of section 1). Four of the five let the runner set the revision; OpenAI Agents JS fixes its negotiation mode internally. LangChain fails the SSE retry check in its default negotiation mode and passes in legacy mode. Clients that never declared elicitation failed every check of the elicitation scenario, so a framework matrix would fill with failures that only mean the feature is absent ([conformance#584](https://github.com/modelcontextprotocol/conformance/issues/584)). The elicitation cells of this pilot are left out for that reason.
-- Wider run, 2026-12-22. The same bridge drove 31 clients (TypeScript, Python, Go and Rust) through four scenarios at 2025-11-25 and, for the 20 clients that speak it (three of them only with an opt-in setting), seven at 2026-07-28, two runs each: [results per client and scenario](../conformance/2026-12-22.md). This run used the harness at `42652fa` plus one local commit with the scenario from [conformance#643](https://github.com/modelcontextprotocol/conformance/issues/643). Two clients failed a check, both on resuming a closed response stream (`sse-retry`): `@ai-sdk/mcp` and, in its default mode, `@langchain/mcp-adapters`. The other failures came from the bridge, the scenario or the harness mock, or from a feature the client does not have. The goose cell for multi-round tool calls is a client design choice: headless `goose run` stops when a tool asks for user input. The table keeps those apart from client results, and the matrix has to do the same.
+- Wider run, 2026-12-22. The same bridge drove 31 clients (TypeScript, Python, Go and Rust) through four scenarios at 2025-11-25 and, for the 20 clients that speak it (three of them only with an opt-in setting), seven at 2026-07-28, two runs each: [results per client and scenario](../conformance/2026-12-22.md). This run used the harness at `42652fa` plus one local commit with the scenario from [conformance#643](https://github.com/modelcontextprotocol/conformance/issues/643). Two clients failed a check, both on resuming a closed response stream (`sse-retry`): `@ai-sdk/mcp` and, in its default mode, `@langchain/mcp-adapters`. The other failures came from the bridge, the scenario or the harness mock, or from a feature the client does not have. The goose cell for multi-round tool calls is a client design choice: headless `goose run` stops when a tool asks for user input. The table keeps those apart from client results, and the matrix has to do the same. The results are published as [one JSON file](https://koobi33.github.io/seams-lab/conformance/2026-12-22.json) and as a [page](https://koobi33.github.io/seams-lab/conformance/) generated from it. The file predates some of the field names in section 2: it calls the adapter `bridge`, uses its own status words, records whole scenarios, and does not include `checks.json` or wire logs.
 
   The run also found a gap in the harness: the `initialize` scenario passes a client that never sends `initialize` ([conformance#648](https://github.com/modelcontextprotocol/conformance/issues/648)).
 - Scenario map: Appendix A.
