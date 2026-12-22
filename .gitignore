@@ -24,3 +24,4 @@ adapters/go-driver/go-driver
 .venv-llama/
 .venv-pyt/
 probes/tmp/
+conformance-runs/

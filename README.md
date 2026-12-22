@@ -132,6 +132,7 @@ Products that speak MCP through their own transport or wrapper code, not only th
 - `repro-*`: minimal reproductions as filed upstream (adapter restart, `structuredContent`, rmcp oversized line in Rust).
 - `eval/`: Inspect AI eval that runs an AI SDK agent through the agent bridge in Docker.
 - `agw/config.yaml`: agentgateway in front of the lab servers.
+- `docs/conformance/`: client runs of the official [MCP conformance harness](https://github.com/modelcontextprotocol/conformance). `<date>.json` is the data (one record per client, protocol revision, scenario and negotiation mode, with the cause of every non-passing cell and links to evidence); the table in `<date>.md` and the page `index.html` are generated from it. `bin/conformance-report.ts run <previous.json>` reruns every cell (needs `CONFORMANCE_DIR`, a checkout of the harness) and prints new failures, fixed cells and version changes; `check` fails if the Markdown table drifts from the JSON; `html` rebuilds the page.
 
 ## Test your own client
 
