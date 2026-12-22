@@ -32,6 +32,8 @@ if (elicit) process.env.SEAMS_ELICIT_EMPTY = '1';
 // The revision the runner targets; adapters map it onto the client's own option (openai-agents-js has none).
 if (process.env.MCP_CONFORMANCE_PROTOCOL_VERSION) process.env.SEAMS_PROTOCOL_VERSION = process.env.MCP_CONFORMANCE_PROTOCOL_VERSION;
 const client = await make(env, { url });
+// conformance-report.ts run reads the client version from this line in the harness's stderr.txt.
+console.error(`seams-lab client version: ${client.version}`);
 let code = 0;
 try {
     // Apps list tools before calling them; x-mcp-header mirroring and $ref handling depend on that list.

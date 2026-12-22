@@ -246,12 +246,19 @@ function run(prevPath: string, args: string[]) {
     per.set(key(c), [...(per.get(key(c)) ?? []), o]);
     console.error(`run ${n} ${c.client} ${c.protocolVersion} ${c.scenario} ${c.mode}: ${o.status}`);
   }
-  // shortcut: versions are read for npm clients only (from node_modules); others keep the previous version unless
-  // SEAMS_CLIENT_VERSIONS='{"<client>":"<version>"}' says otherwise. Upgrade when Python and binary clients report theirs.
+  // Versions: npm clients from node_modules, the rest from the bridge's stderr line; SEAMS_CLIENT_VERSIONS='{"<client>":"<v>"}' overrides.
   const versions: Record<string, string> = Object.fromEntries(prev.clients.flatMap((cl) => {
     const pj = join(root, 'node_modules', cl.label, 'package.json');
     return existsSync(pj) ? [[cl.client, JSON.parse(readFileSync(pj, 'utf8')).version]] : [];
   }));
+
+  // The bridge prints the client version to stderr (stderr.txt next to checks.json).
+  for (const c of cells) {
+    if (versions[c.client]) continue;
+    const f = findChecks(join(out, '1', c.client, c.protocolVersion, c.scenario, c.mode));
+    const m = f && existsSync(join(dirname(f), 'stderr.txt')) ? readFileSync(join(dirname(f), 'stderr.txt'), 'utf8').match(/seams-lab client version: (\S+)/) : null;
+    if (m && m[1] !== 'unknown') versions[c.client] = m[1];
+  }
   Object.assign(versions, JSON.parse(process.env.SEAMS_CLIENT_VERSIONS ?? '{}'));
   const outcomes = new Map([...per].map(([k, os]) => {
     const agree = os.every((o) => o.status === os[0].status);
@@ -261,7 +268,7 @@ function run(prevPath: string, args: string[]) {
   const next = build(prev, outcomes, {
     date, runs, runner: 'community', os: `${process.platform} ${process.arch}, Node ${process.version}`,
     harness: { ...prev.harness, commit: git(harness, 'rev-parse', 'HEAD'), localPatch: git(harness, 'status', '--porcelain') ? 'uncommitted changes in the harness checkout' : undefined },
-  }, git(root, 'rev-parse', '--short', 'HEAD'));
+  }, git(root, 'log', '-1', '--format=%h', '--', 'bin/conformance-bridge.ts', 'bin/seams-lab.ts', 'adapters'));
   writeFileSync(join(out, 'run.json'), JSON.stringify(next, null, 1) + '\n');
   console.log(`wrote ${join(out, 'run.json')}`);
   console.log(diff(prev, next).join('\n') || 'no changes against the previous run');
