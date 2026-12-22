@@ -1,0 +1,12 @@
+[package]
+name = "rmcp-transport-drop"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# main at db4df69. For rust-sdk PR #1661 merged into main: rev = "refs/pull/1661/merge".
+rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "db4df69", features = ["client", "transport-child-process"] }
+tokio = { version = "1", features = ["full"] }
+
+[workspace]

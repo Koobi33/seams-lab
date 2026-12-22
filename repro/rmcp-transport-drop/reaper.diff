@@ -1,0 +1,32 @@
+diff --git a/crates/rmcp/src/transport/child_process.rs b/crates/rmcp/src/transport/child_process.rs
+index e66a224..ebc668d 100644
+--- a/crates/rmcp/src/transport/child_process.rs
++++ b/crates/rmcp/src/transport/child_process.rs
+@@ -73,15 +73,19 @@ impl Drop for ChildWithCleanup {
+             if let Err(e) = inner.start_kill() {
+                 tracing::warn!("Error killing child process: {e}");
+             }
+-            // With a running runtime, reap the child in the background so no zombie is left.
+-            // During shutdown or outside a runtime, tokio reaps it on a best-effort basis.
+-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+-                handle.spawn(async move {
+-                    if let Err(e) = inner.wait().await {
+-                        tracing::warn!("Error waiting for child process: {e}");
++            // Reap on a plain thread: a task spawned while the runtime shuts down never runs.
++            std::thread::spawn(move || {
++                for _ in 0..200 {
++                    match inner.try_wait() {
++                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
++                        Ok(Some(_)) => return,
++                        Err(e) => {
++                            tracing::warn!("Error waiting for child process: {e}");
++                            return;
++                        }
+                     }
+-                });
+-            }
++                }
++            });
+         }
+     }
+ }
