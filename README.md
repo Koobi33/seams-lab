@@ -28,7 +28,7 @@ Reported upstream. Status as of 2026-12-07.
 | LlamaIndex `tools-mcp` | A tool failure surfaces as a TaskGroup exception group instead of the error | | [PR #24692](https://github.com/run-llama/llama_index/pull/24692), open |
 | Semantic Kernel MCP plugin | A tool result with `isError` reaches the model as a normal result | [semantic-kernel#14975](https://github.com/microsoft/semantic-kernel/issues/14975) | [PR #14977](https://github.com/microsoft/semantic-kernel/pull/14977), open |
 | Agno `MCPTools` | A failed MCP tool call reaches the model as the repr of its content | [agno#12134](https://github.com/agno-agi/agno/issues/12134) | fix ready |
-| Mastra `MCPClient` | Parallel calls after a stdio server exits fail with "Not connected" | [mastra#32356](https://github.com/mastra-ai/mastra/issues/32356) | fix ready |
+| Mastra `MCPClient` | Parallel calls after a stdio server exits fail with "Not connected" | [mastra#32356](https://github.com/mastra-ai/mastra/issues/32356) | fixed in [PR #34180](https://github.com/mastra-ai/mastra/pull/34180), merged; our patch and test |
 | Mastra `MCPClient` | `enableProgressTracking` doesn't keep a long call alive past the timeout | [mastra#32406](https://github.com/mastra-ai/mastra/issues/32406) | fix ready |
 | FastMCP client | Streamable HTTP client is unusable after a call times out at 300 s or more | [fastmcp#7041](https://github.com/PrefectHQ/fastmcp/issues/7041) | |
 | OpenAI Agents SDK | On mcp 1.x, `Runner.run` raises CancelledError when the server goes away mid-run | [openai-agents-python#6401](https://github.com/openai/openai-agents-python/issues/6401) | |
