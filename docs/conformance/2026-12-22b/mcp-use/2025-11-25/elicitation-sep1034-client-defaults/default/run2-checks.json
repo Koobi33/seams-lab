@@ -1,0 +1,551 @@
+[
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received GET request for /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.676Z",
+    "details": {
+      "method": "GET",
+      "path": "/mcp"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 400 response for GET /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.676Z",
+    "details": {
+      "method": "GET",
+      "path": "/mcp",
+      "statusCode": 400,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-type": "text/html; charset=utf-8",
+        "content-length": "29",
+        "etag": "W/\"1d-ayjA0qZDP13kuvrikSpJMCDeyXA\""
+      },
+      "body": "Invalid or missing session ID"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received GET request for /.well-known/oauth-protected-resource/mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.678Z",
+    "details": {
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource/mcp"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 404 response for GET /.well-known/oauth-protected-resource/mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.679Z",
+    "details": {
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource/mcp",
+      "statusCode": 404,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-security-policy": "default-src 'none'",
+        "x-content-type-options": "nosniff",
+        "content-type": "text/html; charset=utf-8",
+        "content-length": 179
+      },
+      "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>Cannot GET /.well-known/oauth-protected-resource/mcp</pre>\n</body>\n</html>\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received GET request for /.well-known/oauth-protected-resource",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.680Z",
+    "details": {
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 404 response for GET /.well-known/oauth-protected-resource",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.680Z",
+    "details": {
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource",
+      "statusCode": 404,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-security-policy": "default-src 'none'",
+        "x-content-type-options": "nosniff",
+        "content-type": "text/html; charset=utf-8",
+        "content-length": 175
+      },
+      "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>Cannot GET /.well-known/oauth-protected-resource</pre>\n</body>\n</html>\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received GET request for /.well-known/oauth-authorization-server",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.681Z",
+    "details": {
+      "method": "GET",
+      "path": "/.well-known/oauth-authorization-server"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 404 response for GET /.well-known/oauth-authorization-server",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.681Z",
+    "details": {
+      "method": "GET",
+      "path": "/.well-known/oauth-authorization-server",
+      "statusCode": 404,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-security-policy": "default-src 'none'",
+        "x-content-type-options": "nosniff",
+        "content-type": "text/html; charset=utf-8",
+        "content-length": 177
+      },
+      "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>Cannot GET /.well-known/oauth-authorization-server</pre>\n</body>\n</html>\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received GET request for /.well-known/openid-configuration",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.681Z",
+    "details": {
+      "method": "GET",
+      "path": "/.well-known/openid-configuration"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 404 response for GET /.well-known/openid-configuration",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.681Z",
+    "details": {
+      "method": "GET",
+      "path": "/.well-known/openid-configuration",
+      "statusCode": 404,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-security-policy": "default-src 'none'",
+        "x-content-type-options": "nosniff",
+        "content-type": "text/html; charset=utf-8",
+        "content-length": 171
+      },
+      "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>Cannot GET /.well-known/openid-configuration</pre>\n</body>\n</html>\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: initialize)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.697Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "elicitation": {
+              "form": {},
+              "url": {}
+            },
+            "roots": {
+              "listChanged": true
+            }
+          },
+          "clientInfo": {
+            "name": "mcp-use",
+            "version": "1.7.1",
+            "websiteUrl": "https://github.com/mcp-use/mcp-use"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      },
+      "mcpMethod": "initialize"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: initialize)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.704Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "initialize",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "e6b693d2-051e-4ef8-af16-2e873483386a",
+        "content-length": 192
+      },
+      "body": "event: message\ndata: {\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"elicitation-defaults-test-server\",\"version\":\"1.0.0\"}},\"jsonrpc\":\"2.0\",\"id\":0}\n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received GET request for /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.708Z",
+    "details": {
+      "method": "GET",
+      "path": "/mcp"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: notifications/initialized)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.708Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "notifications/initialized",
+        "jsonrpc": "2.0"
+      },
+      "mcpMethod": "notifications/initialized"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 202 response for POST /mcp (method: notifications/initialized)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.709Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 202,
+      "mcpMethod": "notifications/initialized",
+      "headers": {
+        "x-powered-by": "Express",
+        "content-type": "text/plain; charset=UTF-8"
+      }
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.714Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "tools/list",
+        "jsonrpc": "2.0",
+        "id": 1
+      },
+      "mcpMethod": "tools/list"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.715Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "tools/list",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "e6b693d2-051e-4ef8-af16-2e873483386a",
+        "content-length": 256
+      },
+      "body": "event: message\ndata: {\"result\":{\"tools\":[{\"name\":\"test_client_elicitation_defaults\",\"description\":\"Tests that client applies defaults for omitted elicitation fields\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"required\":[]}}]},\"jsonrpc\":\"2.0\",\"id\":1}\n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.718Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "tools/list",
+        "jsonrpc": "2.0",
+        "id": 2
+      },
+      "mcpMethod": "tools/list"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.718Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "tools/list",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "e6b693d2-051e-4ef8-af16-2e873483386a",
+        "content-length": 256
+      },
+      "body": "event: message\ndata: {\"result\":{\"tools\":[{\"name\":\"test_client_elicitation_defaults\",\"description\":\"Tests that client applies defaults for omitted elicitation fields\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"required\":[]}}]},\"jsonrpc\":\"2.0\",\"id\":2}\n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: tools/call)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.726Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "tools/call",
+        "params": {
+          "name": "test_client_elicitation_defaults",
+          "arguments": {}
+        },
+        "jsonrpc": "2.0",
+        "id": 3
+      },
+      "mcpMethod": "tools/call"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.731Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 0,
+        "result": {
+          "action": "accept",
+          "content": {
+            "name": "",
+            "age": 30
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-string-default",
+    "name": "ClientElicitationSEP1034StringDefault",
+    "description": "Client applies string default value for elicitation",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T14:27:05.731Z",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "name",
+      "expectedDefault": "John Doe",
+      "receivedValue": ""
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-integer-default",
+    "name": "ClientElicitationSEP1034IntegerDefault",
+    "description": "Client applies integer default value for elicitation",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T14:27:05.731Z",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "age",
+      "expectedDefault": 30,
+      "receivedValue": 30
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-number-default",
+    "name": "ClientElicitationSEP1034NumberDefault",
+    "description": "Client applies number default value for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T14:27:05.731Z",
+    "errorMessage": "Field \"score\" missing - should have default 95.5",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "score",
+      "expectedDefault": 95.5
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-enum-default",
+    "name": "ClientElicitationSEP1034EnumDefault",
+    "description": "Client applies enum default value for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T14:27:05.731Z",
+    "errorMessage": "Field \"status\" missing - should have default \"active\"",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "status",
+      "expectedDefault": "active"
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-boolean-default",
+    "name": "ClientElicitationSEP1034BooleanDefault",
+    "description": "Client applies boolean default value for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T14:27:05.731Z",
+    "errorMessage": "Field \"verified\" missing - should have default true",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "verified",
+      "expectedDefault": true
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 202 response for POST /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.732Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 202,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-type": "text/plain; charset=UTF-8"
+      }
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: tools/call)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.732Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "tools/call",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "e6b693d2-051e-4ef8-af16-2e873483386a"
+      },
+      "body": "event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Elicitation completed: {\\\"name\\\":\\\"\\\",\\\"age\\\":30}\"}]},\"jsonrpc\":\"2.0\",\"id\":3}\n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received DELETE request for /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.735Z",
+    "details": {
+      "method": "DELETE",
+      "path": "/mcp"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for GET /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.735Z",
+    "details": {
+      "method": "GET",
+      "path": "/mcp",
+      "statusCode": 200,
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache, no-transform",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "e6b693d2-051e-4ef8-af16-2e873483386a"
+      },
+      "body": "event: message\ndata: {\"method\":\"elicitation/create\",\"params\":{\"message\":\"Test client default value handling - please accept with defaults\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"User name\",\"default\":\"John Doe\"},\"age\":{\"type\":\"integer\",\"description\":\"User age\",\"default\":30},\"score\":{\"type\":\"number\",\"description\":\"User score\",\"default\":95.5},\"status\":{\"type\":\"string\",\"description\":\"User status\",\"enum\":[\"active\",\"inactive\",\"pending\"],\"default\":\"active\"},\"verified\":{\"type\":\"boolean\",\"description\":\"Verification status\",\"default\":true}},\"required\":[]}},\"jsonrpc\":\"2.0\",\"id\":0}\n\n"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for DELETE /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:27:05.735Z",
+    "details": {
+      "method": "DELETE",
+      "path": "/mcp",
+      "statusCode": 200,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-type": "text/plain; charset=UTF-8"
+      }
+    }
+  }
+]

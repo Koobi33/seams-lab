@@ -1,0 +1,150 @@
+[
+  {
+    "id": "sep-2575-http-client-sends-version-header",
+    "name": "ClientSendsVersionHeader",
+    "description": "Client sends MCP-Protocol-Version header on every POST",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T14:18:42.275Z",
+    "specReferences": [
+      {
+        "id": "SEP-2575",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#protocol-version-header"
+      }
+    ],
+    "details": {
+      "method": "server/discover",
+      "headerVersion": "2026-07-28"
+    }
+  },
+  {
+    "id": "sep-2575-client-populates-meta",
+    "name": "ClientPopulatesMeta",
+    "description": "Client populates _meta on every request with the required fields (protocolVersion, clientCapabilities)",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T14:18:42.275Z",
+    "specReferences": [
+      {
+        "id": "SEP-2575",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/index#meta"
+      }
+    ],
+    "details": {
+      "method": "server/discover",
+      "meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {
+          "name": "mcp",
+          "version": "0.1.0"
+        },
+        "io.modelcontextprotocol/clientCapabilities": {
+          "sampling": {}
+        }
+      }
+    }
+  },
+  {
+    "id": "sep-2575-client-sends-client-info",
+    "name": "ClientSendsClientInfo",
+    "description": "Client SHOULD include io.modelcontextprotocol/clientInfo in every request's _meta (spec PR #3002)",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T14:18:42.275Z",
+    "specReferences": [
+      {
+        "id": "SEP-2575",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/index#meta"
+      }
+    ],
+    "details": {
+      "method": "server/discover",
+      "meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {
+          "name": "mcp",
+          "version": "0.1.0"
+        },
+        "io.modelcontextprotocol/clientCapabilities": {
+          "sampling": {}
+        }
+      }
+    }
+  },
+  {
+    "id": "sep-2575-http-version-header-matches-meta",
+    "name": "ClientVersionHeaderMatchesMeta",
+    "description": "MCP-Protocol-Version header matches _meta.protocolVersion",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T14:18:42.275Z",
+    "specReferences": [
+      {
+        "id": "SEP-2575",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#protocol-version-header"
+      }
+    ],
+    "details": {
+      "headerVersion": "2026-07-28",
+      "metaVersion": "2026-07-28"
+    }
+  },
+  {
+    "id": "sep-2575-client-declares-roots-capability",
+    "name": "ClientDeclaresRootsCapability",
+    "description": "Client declares valid roots capability if present",
+    "status": "SKIPPED",
+    "timestamp": "2026-12-22T14:18:42.275Z",
+    "specReferences": [
+      {
+        "id": "SEP-2575",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/index#capabilities"
+      }
+    ],
+    "details": {}
+  },
+  {
+    "id": "sep-2575-client-declares-sampling-capability",
+    "name": "ClientDeclaresSamplingCapability",
+    "description": "Client declares valid sampling capability if present",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T14:18:42.275Z",
+    "specReferences": [
+      {
+        "id": "SEP-2575",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/index#capabilities"
+      }
+    ],
+    "details": {
+      "capabilityValue": {}
+    }
+  },
+  {
+    "id": "sep-2575-client-declares-elicitation-capability",
+    "name": "ClientDeclaresElicitationCapability",
+    "description": "Client declares valid elicitation capability if present",
+    "status": "SKIPPED",
+    "timestamp": "2026-12-22T14:18:42.275Z",
+    "specReferences": [
+      {
+        "id": "SEP-2575",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/index#capabilities"
+      }
+    ],
+    "details": {}
+  },
+  {
+    "id": "sep-2575-client-retry-supported-version",
+    "name": "ClientRetrySupportedVersion",
+    "description": "Client retries with a supported version when first choice is rejected",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T14:18:42.273Z",
+    "specReferences": [
+      {
+        "id": "SEP-2575",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#protocol-version-header"
+      }
+    ],
+    "details": {
+      "headerVersion": "2026-07-28",
+      "retryHeaderVersion": "2026-07-28",
+      "retryMetaVersion": "2026-07-28"
+    }
+  }
+]

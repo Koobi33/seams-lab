@@ -1,0 +1,34 @@
+[
+  {
+    "id": "incoming-request",
+    "name": "IncomingRequest",
+    "description": "Received POST request for / (method: server/discover)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T14:23:03.518Z",
+    "details": {
+      "method": "POST",
+      "url": "/",
+      "jsonrpcMethod": "server/discover",
+      "jsonrpcId": 0
+    }
+  },
+  {
+    "id": "client-sse-graceful-reconnect",
+    "name": "ClientGracefulReconnect",
+    "description": "Client reconnects via GET after SSE stream is closed gracefully",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T14:23:04.123Z",
+    "errorMessage": "Client did not attempt GET reconnection after stream closure. Client should treat graceful stream close as reconnectable.",
+    "specReferences": [
+      {
+        "id": "SEP-1699",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1699"
+      }
+    ],
+    "details": {
+      "getConnectionCount": 0,
+      "toolStreamCloseTime": null,
+      "retryValue": 500
+    }
+  }
+]
