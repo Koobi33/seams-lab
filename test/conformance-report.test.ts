@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { build, diff, docTable, load, table, type Outcome, type Run } from '../bin/conformance-report.ts';
+import { build, diff, docTable, load, table, withAdded, type Outcome, type Run } from '../bin/conformance-report.ts';
 
 const run: Run = load('docs/conformance/2026-12-22.json');
 const fresh = (r: Run, f: (k: string) => Omit<Outcome, 'runs'> | undefined) =>
@@ -45,4 +45,13 @@ test('the second 2026-12-22 run: Markdown matches, every cell has checks.json fr
   const b = load('docs/conformance/2026-12-22b.json');
   assert.equal(table(b), docTable(readFileSync('docs/conformance/2026-12-22b.md', 'utf8')));
   for (const c of b.cells) assert.equal(c.evidence.filter((u) => u.endsWith('-checks.json') && existsSync(`docs/conformance/${u}`)).length, 2, `${c.client} ${c.scenario}`);
+});
+
+test('--add makes cells in the client\'s own negotiation mode; NOT_SUPPORTED carries to the new 2026-07-28 cells', () => {
+  const b = withAdded(load('docs/conformance/2026-12-22b.json'), ['json-schema-2020-12-preservation@2026-07-28']);
+  const added = b.cells.filter((c) => c.scenario === 'json-schema-2020-12-preservation');
+  assert.equal(added.length, 31);
+  assert.equal(added.find((c) => c.client === 'camel')!.status, 'NOT_SUPPORTED');
+  assert.equal(added.find((c) => c.client === 'agno')!.negotiation, 'pinned');
+  assert.equal(added.find((c) => c.client === 'ai-sdk')!.status, 'NEW');
 });

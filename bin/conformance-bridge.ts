@@ -31,14 +31,31 @@ if (elicit) process.env.SEAMS_ELICIT_EMPTY = '1';
 
 // The revision the runner targets; adapters map it onto the client's own option (openai-agents-js has none).
 if (process.env.MCP_CONFORMANCE_PROTOCOL_VERSION) process.env.SEAMS_PROTOCOL_VERSION = process.env.MCP_CONFORMANCE_PROTOCOL_VERSION;
+// The schema object of json_schema_2020_12_tool inside whatever the adapter's tools.list returns ({key, def}, a raw
+// MCP list, an OpenAI-style function): the first object whose properties include the fixture's contactMethod.
+function focalSchema(list: unknown): Record<string, unknown> | undefined {
+    const items = Array.isArray(list) ? list : Array.isArray((list as { tools?: unknown[] })?.tools) ? (list as { tools: unknown[] }).tools : [];
+    const entry = items.find((e: any) => /json_schema_2020_12_tool/.test(String(e?.key ?? e?.name ?? '')));
+    const walk = (v: unknown): Record<string, unknown> | undefined => {
+        if (!v || typeof v !== 'object') return;
+        const o = v as Record<string, unknown>;
+        if (o.properties && typeof o.properties === 'object' && 'contactMethod' in (o.properties as object)) return o;
+        for (const x of Object.values(o)) { const r = walk(x); if (r) return r; }
+    };
+    return walk(entry);
+}
 const client = await make(env, { url });
 // conformance-report.ts run reads the client version from this line in the harness's stderr.txt.
 console.error(`seams-lab client version: ${client.version}`);
 let code = 0;
 try {
     // Apps list tools before calling them; x-mcp-header mirroring and $ref handling depend on that list.
-    await client.extra?.['tools.list']?.();
-    const calls = ctxCalls.length ? ctxCalls.map(c => [c.name, c.arguments] as const) : scenario === 'sep-2322-client-request-state' ? MRTR : TOOL[scenario] ? [TOOL[scenario]] : [];
+    const listed = await client.extra?.['tools.list']?.();
+    // json-schema-2020-12-preservation: echo back the focal tool's inputSchema as the client holds it for the model
+    // (tools.list in the adapters). Without that list there is nothing of the client's to echo, so no call is made.
+    const preserved = scenario === 'json-schema-2020-12-preservation' ? focalSchema(listed) : undefined;
+    if (scenario === 'json-schema-2020-12-preservation' && !preserved) console.error('no client-side schema for json_schema_2020_12_tool (adapter has no tools.list)');
+    const calls = ctxCalls.length ? ctxCalls.map(c => [c.name, c.arguments] as const) : scenario === 'sep-2322-client-request-state' ? MRTR : preserved ? [['json_schema_echo', { schema: preserved }] as const] : TOOL[scenario] ? [TOOL[scenario]] : [];
     for (const [name, args] of calls) {
         try { console.log(JSON.stringify(await client.call(name, args)).slice(0, 300)); }
         catch (e) { console.error(`call ${name} failed: ${(e as Error).message}`); code = 1; }

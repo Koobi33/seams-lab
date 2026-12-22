@@ -254,11 +254,28 @@ export function build(prev: Run, outcomes: Map<string, Outcome>, meta: Partial<R
   return { ...prev, ...meta, clients, cells };
 }
 
+// --add <scenario>@<revision>,...: new cells for every client, in the negotiation mode the client's tools_call cell at
+// the nearest revision uses; a client that does not speak 2026-07-28 gets NOT_SUPPORTED there, as its other cells.
+export function withAdded(r: Run, add: string[]): Run {
+  const cells = [...r.cells];
+  for (const spec of add) {
+    const [scenario, protocolVersion] = spec.split('@');
+    for (const cl of r.clients) {
+      const sib = r.cells.find((c) => c.client === cl.client && c.scenario === 'tools_call' && c.protocolVersion === (protocolVersion === '2026-07-28' ? '2026-07-28' : '2025-11-25'));
+      if (!sib || cells.some((c) => c.client === cl.client && c.scenario === scenario && c.protocolVersion === protocolVersion)) continue;
+      cells.push({ ...sib, scenario, protocolVersion, status: sib.status === 'NOT_SUPPORTED' ? 'NOT_SUPPORTED' : 'NEW', measured: '', cause: null, note: sib.status === 'NOT_SUPPORTED' ? sib.note : null, evidence: [], failedChecks: [] });
+    }
+  }
+  const scenarioSource = { ...r.scenarioSource };
+  for (const spec of add) scenarioSource[spec.split('@')[0]] ??= `src/scenarios/client/${spec.split('@')[0]}.ts`;
+  return { ...r, cells, scenarioSource };
+}
+
 function run(prevPath: string, args: string[]) {
   const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
   const harness = process.env.CONFORMANCE_DIR;
   if (!harness) throw new Error('set CONFORMANCE_DIR to a checkout of modelcontextprotocol/conformance');
-  const prev = load(prevPath);
+  const prev = withAdded(load(prevPath), args.flatMap((a, i) => (args[i - 1] === '--add' ? a.split(',') : [])));
   const only = opt('--clients')?.split(',');
   const runs = Number(opt('--runs') ?? prev.runs);
   const date = new Date().toISOString().slice(0, 10);

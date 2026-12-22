@@ -557,9 +557,9 @@ async def open_agno():
 
     if isinstance(server_cmd, dict):
         # conformance: Agno negotiates 2026-07-28 only with protocol_mode="auto" (default "legacy").
-        tools = MCPTools(url=server_cmd["url"], transport="streamable-http", **hdr(), **opt("timeout_seconds"), **({"protocol_mode": "auto"} if MODERN else {}))
+        tools = MCPTools(url=server_cmd["url"], transport="streamable-http", **hdr(), **opt("timeout_seconds"), **({"protocol_mode": "auto"} if MODERN else {}), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}))
     else:
-        tools = MCPTools(command=" ".join(server_cmd), env=env, **opt("timeout_seconds"))
+        tools = MCPTools(command=" ".join(server_cmd), env=env, **opt("timeout_seconds"), **({"elicitation_handler": elicit_fastmcp} if ELICIT else {}))
     await tools.connect()
     LISTED.update(tools.functions)
 
