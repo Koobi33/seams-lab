@@ -287,7 +287,9 @@ function run(prevPath: string, args: string[]) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const tsx = join(root, 'node_modules/.bin/tsx');
   const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
-  const cells = prev.cells.filter((c) => !only || only.includes(c.client));
+  const scen = opt('--scenarios')?.split(',');
+  // --scenarios: rerun only these scenarios, and only where the client speaks the revision; other cells stay as they were.
+  const cells = prev.cells.filter((c) => (!only || only.includes(c.client)) && (!scen || (scen.includes(c.scenario) && c.status !== 'NOT_SUPPORTED')));
   const cellDir = (n: number, c: Cell) => join(out, String(n), c.client, c.protocolVersion, c.scenario, c.negotiation);
   // --collect-only rereads an existing --out directory without running the harness again.
   if (!args.includes('--collect-only')) for (let n = 1; n <= runs; n++) for (const c of cells) {
