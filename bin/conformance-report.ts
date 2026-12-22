@@ -60,7 +60,6 @@ export const CAUSES: Record<string, string> = {
   'client-design': 'the client works this way by design',
   unreviewed: 'changed since the last reviewed run; not yet classified',
 };
-const SUP = ['', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
 const LABEL: Record<string, string> = { adapter: 'adapter', scenario: 'scenario', harness: 'mock', 'feature-not-present': 'n/a', 'client-design': 'design' };
 // The 2026-12-22 report called the adapter "bridge"; its table keeps that word.
 const words = (r: Run) => (r.schema === SCHEMA ? LABEL : { ...LABEL, adapter: 'bridge', 'client-design': 'headless' });
@@ -74,7 +73,7 @@ export function label(c: Cell, L = LABEL): string {
   const shown = SHOWN[c.status] ?? c.status;
   if (c.status === 'SUCCESS' || c.status === 'NOT_SUPPORTED') return shown;
   if (c.cause === 'client' || c.cause === 'unreviewed' || !c.cause) return shown;
-  const sup = c.note ? SUP[Number(c.note)] : '';
+  const sup = c.note ? [...c.note].map((d) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(d)]).join('') : '';
   return (c.status === 'NO_CHECKS' ? shown : L[c.cause] ?? shown) + sup;
 }
 
@@ -190,7 +189,7 @@ footer a { color: var(--ink); }
 <h1>MCP client conformance, ${esc(r.date)}</h1>
 <p>${r.clients.length} MCP clients run through the client scenarios of the official harness (<a href="${esc(r.harness.repo)}">modelcontextprotocol/conformance</a> at <code>${r.harness.commit.slice(0, 7)}</code>). ${r.runs} runs; ${r.cells.every((c) => c.runs.agreed) ? 'each cell had the same outcome in every run' : `${r.cells.filter((c) => !c.runs.agreed).length} cells differed between runs (FLAKY)`}. ${n26} of ${r.clients.length} clients negotiate <code>2026-07-28</code>.</p>
 ${(r.corrections ?? []).map((t) => `<p class="correction">${md2html(t)}</p>`).join('\n')}
-<p>Shaded cells did not pass. Yellow: the cause is in the client. Grey: the cause is elsewhere (our adapter, the scenario, harness mock, a feature the client does not have); the note says which. Clients are listed alphabetically.</p>
+<p>Shaded cells did not pass. Yellow: the cause is in the client. Grey: not a client failure (our adapter, the scenario, harness mock, a feature the client does not have, a deliberate client design); the note says which. Clients are listed alphabetically.</p>
 </header>
 <main>
 <div class="wrap" role="region" aria-label="Results table" tabindex="0">

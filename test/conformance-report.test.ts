@@ -62,3 +62,11 @@ test('the third 2026-12-22 run: Markdown matches the JSON, every cell has checks
   for (const x of c.cells) assert.equal(x.evidence.filter((u) => u.endsWith('-checks.json') && existsSync(`docs/conformance/${u}`)).length, 2, `${x.client} ${x.scenario}`);
   assert.ok(c.cells.every((x) => x.cause !== 'unreviewed'));
 });
+
+test('the fourth 2026-12-22 run: Markdown matches the JSON, evidence exists, invalid-tool-headers is reviewed', () => {
+  const d = load('docs/conformance/2026-12-22d.json');
+  assert.equal(table(d), docTable(readFileSync('docs/conformance/2026-12-22d.md', 'utf8')));
+  for (const x of d.cells) assert.equal(x.evidence.filter((u) => u.endsWith('-checks.json') && existsSync(`docs/conformance/${u}`)).length, 2, `${x.client} ${x.scenario}`);
+  assert.ok(d.cells.every((x) => x.cause !== 'unreviewed'));
+  assert.ok(d.cells.filter((x) => x.scenario === 'json-schema-2020-12-preservation').every((x) => x.cause !== 'client'));
+});
