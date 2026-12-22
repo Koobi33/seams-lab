@@ -1,0 +1,323 @@
+[
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: initialize)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.523Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "@langchain/mcp-adapters",
+            "version": "2.0.3"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      },
+      "mcpMethod": "initialize"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: initialize)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.530Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "initialize",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "485b389c-af4c-4e38-b77d-2a3e39d33ed7",
+        "content-length": 192
+      },
+      "body": "event: message\ndata: {\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"elicitation-defaults-test-server\",\"version\":\"1.0.0\"}},\"jsonrpc\":\"2.0\",\"id\":0}\n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: notifications/initialized)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.540Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "mcpMethod": "notifications/initialized"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 202 response for POST /mcp (method: notifications/initialized)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.541Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 202,
+      "mcpMethod": "notifications/initialized",
+      "headers": {
+        "x-powered-by": "Express",
+        "content-type": "text/plain; charset=UTF-8"
+      }
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received GET request for /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.544Z",
+    "details": {
+      "method": "GET",
+      "path": "/mcp"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.545Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "tools/list",
+        "jsonrpc": "2.0",
+        "id": 1
+      },
+      "mcpMethod": "tools/list"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.546Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "tools/list",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "485b389c-af4c-4e38-b77d-2a3e39d33ed7",
+        "content-length": 256
+      },
+      "body": "event: message\ndata: {\"result\":{\"tools\":[{\"name\":\"test_client_elicitation_defaults\",\"description\":\"Tests that client applies defaults for omitted elicitation fields\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"required\":[]}}]},\"jsonrpc\":\"2.0\",\"id\":1}\n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: tools/call)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.576Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "tools/call",
+        "params": {
+          "name": "test_client_elicitation_defaults",
+          "arguments": {}
+        },
+        "jsonrpc": "2.0",
+        "id": 2
+      },
+      "mcpMethod": "tools/call"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.579Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 0,
+        "error": {
+          "code": -32601,
+          "message": "Method not found"
+        }
+      }
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-general",
+    "name": "ClientElicitationSEP1034General",
+    "description": "Client handles elicitation with defaults",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:48:29.579Z",
+    "errorMessage": "Elicitation failed: MCP error -32601: Method not found",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ]
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 202 response for POST /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.580Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 202,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-type": "text/plain; charset=UTF-8"
+      }
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: tools/call)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.580Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "tools/call",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "485b389c-af4c-4e38-b77d-2a3e39d33ed7"
+      },
+      "body": "event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Elicitation error: MCP error -32601: Method not found\"}]},\"jsonrpc\":\"2.0\",\"id\":2}\n\n"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for GET /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:48:29.603Z",
+    "details": {
+      "method": "GET",
+      "path": "/mcp",
+      "statusCode": 200,
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache, no-transform",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "485b389c-af4c-4e38-b77d-2a3e39d33ed7"
+      },
+      "body": "event: message\ndata: {\"method\":\"elicitation/create\",\"params\":{\"message\":\"Test client default value handling - please accept with defaults\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"User name\",\"default\":\"John Doe\"},\"age\":{\"type\":\"integer\",\"description\":\"User age\",\"default\":30},\"score\":{\"type\":\"number\",\"description\":\"User score\",\"default\":95.5},\"status\":{\"type\":\"string\",\"description\":\"User status\",\"enum\":[\"active\",\"inactive\",\"pending\"],\"default\":\"active\"},\"verified\":{\"type\":\"boolean\",\"description\":\"Verification status\",\"default\":true}},\"required\":[]}},\"jsonrpc\":\"2.0\",\"id\":0}\n\n"
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-string-default",
+    "name": "clientelicitationsep1034stringdefault",
+    "description": "Server applies default default for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:48:29.616Z",
+    "details": {
+      "message": "Tool was not called by client"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ]
+  },
+  {
+    "id": "client-elicitation-sep1034-integer-default",
+    "name": "clientelicitationsep1034integerdefault",
+    "description": "Server applies default default for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:48:29.616Z",
+    "details": {
+      "message": "Tool was not called by client"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ]
+  },
+  {
+    "id": "client-elicitation-sep1034-number-default",
+    "name": "clientelicitationsep1034numberdefault",
+    "description": "Server applies default default for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:48:29.616Z",
+    "details": {
+      "message": "Tool was not called by client"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ]
+  },
+  {
+    "id": "client-elicitation-sep1034-enum-default",
+    "name": "clientelicitationsep1034enumdefault",
+    "description": "Server applies default default for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:48:29.616Z",
+    "details": {
+      "message": "Tool was not called by client"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ]
+  },
+  {
+    "id": "client-elicitation-sep1034-boolean-default",
+    "name": "clientelicitationsep1034booleandefault",
+    "description": "Server applies default default for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:48:29.616Z",
+    "details": {
+      "message": "Tool was not called by client"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ]
+  }
+]

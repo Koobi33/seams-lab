@@ -1,0 +1,176 @@
+[
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpMethodHeader_initialize",
+    "description": "Client sends correct Mcp-Method header on initialize request",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:57:05.280Z",
+    "errorMessage": "Missing Mcp-Method header on initialize request. Clients MUST include the Mcp-Method header on all POST requests.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ],
+    "details": {
+      "expectedMethod": "initialize"
+    }
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpMethodHeader_notifications_initialized",
+    "description": "Client sends correct Mcp-Method header on notifications/initialized request",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:57:05.282Z",
+    "errorMessage": "Missing Mcp-Method header on notifications/initialized request. Clients MUST include the Mcp-Method header on all POST requests.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ],
+    "details": {
+      "expectedMethod": "notifications/initialized"
+    }
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpMethodHeader_tools_list",
+    "description": "Client sends correct Mcp-Method header on tools/list request",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:57:05.284Z",
+    "errorMessage": "Missing Mcp-Method header on tools/list request. Clients MUST include the Mcp-Method header on all POST requests.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ],
+    "details": {
+      "expectedMethod": "tools/list"
+    }
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpMethodHeader_prompts_list",
+    "description": "Client sends correct Mcp-Method header on prompts/list request",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:57:05.286Z",
+    "errorMessage": "Missing Mcp-Method header on prompts/list request. Clients MUST include the Mcp-Method header on all POST requests.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ],
+    "details": {
+      "expectedMethod": "prompts/list"
+    }
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpMethodHeader_tools_call",
+    "description": "Client sends correct Mcp-Method header on tools/call request",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:57:05.289Z",
+    "errorMessage": "Missing Mcp-Method header on tools/call request. Clients MUST include the Mcp-Method header on all POST requests.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ],
+    "details": {
+      "expectedMethod": "tools/call"
+    }
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpNameHeader_tools_call",
+    "description": "Client sends correct Mcp-Name header on tools/call request",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:57:05.290Z",
+    "errorMessage": "Missing Mcp-Name header on tools/call request. Clients MUST include the Mcp-Name header for tools/call requests.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ],
+    "details": {
+      "method": "tools/call",
+      "sourceField": "params.name",
+      "expectedValue": "test_headers"
+    }
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpMethodHeader_resources_list",
+    "description": "Client sends correct Mcp-Method header on resources/list request",
+    "status": "SKIPPED",
+    "timestamp": "2026-12-22T15:57:05.416Z",
+    "errorMessage": "Client did not send a resources/list request; Mcp-Method header was not exercised for this method.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ]
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpMethodHeader_resources_read",
+    "description": "Client sends correct Mcp-Method header on resources/read request",
+    "status": "SKIPPED",
+    "timestamp": "2026-12-22T15:57:05.416Z",
+    "errorMessage": "Client did not send a resources/read request; Mcp-Method header was not exercised for this method.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ]
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpMethodHeader_prompts_get",
+    "description": "Client sends correct Mcp-Method header on prompts/get request",
+    "status": "SKIPPED",
+    "timestamp": "2026-12-22T15:57:05.416Z",
+    "errorMessage": "Client did not send a prompts/get request; Mcp-Method header was not exercised for this method.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ]
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpNameHeader_resources_read",
+    "description": "Client sends correct Mcp-Name header on resources/read request",
+    "status": "SKIPPED",
+    "timestamp": "2026-12-22T15:57:05.416Z",
+    "errorMessage": "Client did not send a resources/read request; Mcp-Name header was not exercised for this method.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ]
+  },
+  {
+    "id": "sep-2243-client-includes-standard-headers",
+    "name": "ClientMcpNameHeader_prompts_get",
+    "description": "Client sends correct Mcp-Name header on prompts/get request",
+    "status": "SKIPPED",
+    "timestamp": "2026-12-22T15:57:05.416Z",
+    "errorMessage": "Client did not send a prompts/get request; Mcp-Name header was not exercised for this method.",
+    "specReferences": [
+      {
+        "id": "SEP-2243-Standard-Headers",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers"
+      }
+    ]
+  }
+]

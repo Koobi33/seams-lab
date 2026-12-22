@@ -1,0 +1,323 @@
+[
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: initialize)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.586Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "elicitation": {
+              "form": {}
+            }
+          },
+          "clientInfo": {
+            "name": "seams-lab",
+            "version": "0.1.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      },
+      "mcpMethod": "initialize"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: initialize)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.594Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "initialize",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "9948cbba-4675-4145-a62f-4f5acb5f34b5",
+        "content-length": 192
+      },
+      "body": "event: message\ndata: {\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"elicitation-defaults-test-server\",\"version\":\"1.0.0\"}},\"jsonrpc\":\"2.0\",\"id\":0}\n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: notifications/initialized)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.604Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "mcpMethod": "notifications/initialized"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 202 response for POST /mcp (method: notifications/initialized)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.605Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 202,
+      "mcpMethod": "notifications/initialized",
+      "headers": {
+        "x-powered-by": "Express",
+        "content-type": "text/plain; charset=UTF-8"
+      }
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received GET request for /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.608Z",
+    "details": {
+      "method": "GET",
+      "path": "/mcp"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.611Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "tools/list",
+        "jsonrpc": "2.0",
+        "id": 1
+      },
+      "mcpMethod": "tools/list"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.612Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "tools/list",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "9948cbba-4675-4145-a62f-4f5acb5f34b5",
+        "content-length": 256
+      },
+      "body": "event: message\ndata: {\"result\":{\"tools\":[{\"name\":\"test_client_elicitation_defaults\",\"description\":\"Tests that client applies defaults for omitted elicitation fields\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"required\":[]}}]},\"jsonrpc\":\"2.0\",\"id\":1}\n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp (method: tools/call)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.615Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "method": "tools/call",
+        "params": {
+          "name": "test_client_elicitation_defaults",
+          "arguments": {}
+        },
+        "jsonrpc": "2.0",
+        "id": 2
+      },
+      "mcpMethod": "tools/call"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "Incoming-request",
+    "description": "Received POST request for /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.621Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "body": {
+        "result": {
+          "action": "accept",
+          "content": {}
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-string-default",
+    "name": "ClientElicitationSEP1034StringDefault",
+    "description": "Client applies string default value for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:49:59.621Z",
+    "errorMessage": "Field \"name\" missing - should have default \"John Doe\"",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "name",
+      "expectedDefault": "John Doe"
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-integer-default",
+    "name": "ClientElicitationSEP1034IntegerDefault",
+    "description": "Client applies integer default value for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:49:59.621Z",
+    "errorMessage": "Field \"age\" missing - should have default 30",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "age",
+      "expectedDefault": 30
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-number-default",
+    "name": "ClientElicitationSEP1034NumberDefault",
+    "description": "Client applies number default value for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:49:59.621Z",
+    "errorMessage": "Field \"score\" missing - should have default 95.5",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "score",
+      "expectedDefault": 95.5
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-enum-default",
+    "name": "ClientElicitationSEP1034EnumDefault",
+    "description": "Client applies enum default value for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:49:59.621Z",
+    "errorMessage": "Field \"status\" missing - should have default \"active\"",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "status",
+      "expectedDefault": "active"
+    }
+  },
+  {
+    "id": "client-elicitation-sep1034-boolean-default",
+    "name": "ClientElicitationSEP1034BooleanDefault",
+    "description": "Client applies boolean default value for elicitation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T15:49:59.621Z",
+    "errorMessage": "Field \"verified\" missing - should have default true",
+    "specReferences": [
+      {
+        "id": "SEP-1034",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1034"
+      }
+    ],
+    "details": {
+      "field": "verified",
+      "expectedDefault": true
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 202 response for POST /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.622Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 202,
+      "headers": {
+        "x-powered-by": "Express",
+        "content-type": "text/plain; charset=UTF-8"
+      }
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for POST /mcp (method: tools/call)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.622Z",
+    "details": {
+      "method": "POST",
+      "path": "/mcp",
+      "statusCode": 200,
+      "mcpMethod": "tools/call",
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "9948cbba-4675-4145-a62f-4f5acb5f34b5"
+      },
+      "body": "event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Elicitation completed: {}\"}]},\"jsonrpc\":\"2.0\",\"id\":2}\n\n"
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "Outgoing-response",
+    "description": "Sent 200 response for GET /mcp",
+    "status": "INFO",
+    "timestamp": "2026-12-22T15:49:59.650Z",
+    "details": {
+      "method": "GET",
+      "path": "/mcp",
+      "statusCode": 200,
+      "headers": {
+        "x-powered-by": "Express",
+        "cache-control": "no-cache, no-transform",
+        "connection": "keep-alive",
+        "content-type": "text/event-stream",
+        "mcp-session-id": "9948cbba-4675-4145-a62f-4f5acb5f34b5"
+      },
+      "body": "event: message\ndata: {\"method\":\"elicitation/create\",\"params\":{\"message\":\"Test client default value handling - please accept with defaults\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"User name\",\"default\":\"John Doe\"},\"age\":{\"type\":\"integer\",\"description\":\"User age\",\"default\":30},\"score\":{\"type\":\"number\",\"description\":\"User score\",\"default\":95.5},\"status\":{\"type\":\"string\",\"description\":\"User status\",\"enum\":[\"active\",\"inactive\",\"pending\"],\"default\":\"active\"},\"verified\":{\"type\":\"boolean\",\"description\":\"Verification status\",\"default\":true}},\"required\":[]}},\"jsonrpc\":\"2.0\",\"id\":0}\n\n"
+    }
+  }
+]

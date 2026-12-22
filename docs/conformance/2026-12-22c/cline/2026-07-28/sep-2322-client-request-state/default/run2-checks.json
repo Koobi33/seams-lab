@@ -1,0 +1,82 @@
+[
+  {
+    "id": "sep-2322-client-request-state-echoed",
+    "name": "sep-2322-client-request-state-echoed",
+    "description": "MRTR client check: sep-2322-client-request-state-echoed",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T16:06:00.827Z",
+    "details": {
+      "message": "Tool was not called by client or MRTR flow not completed"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ]
+  },
+  {
+    "id": "sep-2322-client-jsonrpc-id-different",
+    "name": "sep-2322-client-jsonrpc-id-different",
+    "description": "MRTR client check: sep-2322-client-jsonrpc-id-different",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T16:06:00.827Z",
+    "details": {
+      "message": "Tool was not called by client or MRTR flow not completed"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ]
+  },
+  {
+    "id": "sep-2322-client-no-state-omitted",
+    "name": "sep-2322-client-no-state-omitted",
+    "description": "MRTR client check: sep-2322-client-no-state-omitted",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T16:06:00.827Z",
+    "details": {
+      "message": "Tool was not called by client or MRTR flow not completed"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ]
+  },
+  {
+    "id": "sep-2322-client-parallel-isolation",
+    "name": "sep-2322-client-parallel-isolation",
+    "description": "MRTR client check: sep-2322-client-parallel-isolation",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T16:06:00.827Z",
+    "details": {
+      "message": "Tool was not called by client or MRTR flow not completed"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ]
+  },
+  {
+    "id": "sep-2322-default-result-type-complete",
+    "name": "sep-2322-default-result-type-complete",
+    "description": "MRTR client check: sep-2322-default-result-type-complete",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T16:06:00.827Z",
+    "details": {
+      "message": "Tool was not called by client or MRTR flow not completed"
+    },
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ]
+  }
+]

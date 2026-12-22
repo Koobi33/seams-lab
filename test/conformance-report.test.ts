@@ -55,3 +55,10 @@ test('--add makes cells in the client\'s own negotiation mode; NOT_SUPPORTED car
   assert.equal(added.find((c) => c.client === 'agno')!.negotiation, 'pinned');
   assert.equal(added.find((c) => c.client === 'ai-sdk')!.status, 'NEW');
 });
+
+test('the third 2026-12-22 run: Markdown matches the JSON, every cell has checks.json from both runs', () => {
+  const c = load('docs/conformance/2026-12-22c.json');
+  assert.equal(table(c), docTable(readFileSync('docs/conformance/2026-12-22c.md', 'utf8')));
+  for (const x of c.cells) assert.equal(x.evidence.filter((u) => u.endsWith('-checks.json') && existsSync(`docs/conformance/${u}`)).length, 2, `${x.client} ${x.scenario}`);
+  assert.ok(c.cells.every((x) => x.cause !== 'unreviewed'));
+});

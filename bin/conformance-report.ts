@@ -61,9 +61,9 @@ export const CAUSES: Record<string, string> = {
   unreviewed: 'changed since the last reviewed run; not yet classified',
 };
 const SUP = ['', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
-const LABEL: Record<string, string> = { adapter: 'adapter', scenario: 'scenario', harness: 'mock', 'feature-not-present': 'n/a', 'client-design': 'headless' };
+const LABEL: Record<string, string> = { adapter: 'adapter', scenario: 'scenario', harness: 'mock', 'feature-not-present': 'n/a', 'client-design': 'design' };
 // The 2026-12-22 report called the adapter "bridge"; its table keeps that word.
-const words = (r: Run) => (r.schema === SCHEMA ? LABEL : { ...LABEL, adapter: 'bridge' });
+const words = (r: Run) => (r.schema === SCHEMA ? LABEL : { ...LABEL, adapter: 'bridge', 'client-design': 'headless' });
 const SHOWN: Record<string, string> = { SUCCESS: 'pass', FAILURE: 'FAIL', WARNING: 'WARN', NO_CHECKS: 'no checks', NOT_SUPPORTED: 'n/a', FLAKY: 'flaky', ERROR: 'error' };
 
 const key = (c: Cell) => `${c.client}|${c.protocolVersion}|${c.scenario}|${c.negotiation}`;
@@ -107,7 +107,7 @@ export function diff(a: Run, b: Run): string[] {
   for (const c of b.cells) {
     const p = old.get(key(c));
     const where = `${c.client} ${c.protocolVersion} ${c.scenario}${c.negotiation === 'default' ? '' : ' (pinned)'}`;
-    if (!p) { out.push(`added: ${where}: ${label(c)}`); continue; }
+    if (!p || p.status === 'NEW') { out.push(`added: ${where}: ${label(c)}`); old.delete(key(c)); continue; }
     old.delete(key(c));
     if (p.clientVersion !== c.clientVersion) out.push(`version: ${c.client}: ${p.clientVersion} -> ${c.clientVersion}`);
     if (p.status === 'SUCCESS' && c.status !== 'SUCCESS') out.push(`new failure: ${where}: ${label(c)}`);

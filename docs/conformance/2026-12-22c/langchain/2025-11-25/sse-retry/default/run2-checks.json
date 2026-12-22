@@ -1,0 +1,233 @@
+[
+  {
+    "id": "incoming-request",
+    "name": "IncomingRequest",
+    "description": "Received POST request for / (method: server/discover)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.471Z",
+    "details": {
+      "method": "POST",
+      "url": "/",
+      "jsonrpcMethod": "server/discover",
+      "jsonrpcId": "server-discover-probe-1"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "IncomingRequest",
+    "description": "Received POST request for / (method: initialize)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.485Z",
+    "details": {
+      "method": "POST",
+      "url": "/",
+      "jsonrpcMethod": "initialize",
+      "jsonrpcId": 0
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "OutgoingResponse",
+    "description": "Sent initialize response",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.486Z",
+    "details": {
+      "jsonrpcId": 0,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 0,
+        "result": {
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "name": "sse-retry-test-server",
+            "version": "1.0.0"
+          },
+          "capabilities": {
+            "tools": {}
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "IncomingRequest",
+    "description": "Received POST request for / (method: notifications/initialized)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.488Z",
+    "details": {
+      "method": "POST",
+      "url": "/",
+      "jsonrpcMethod": "notifications/initialized"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "IncomingRequest",
+    "description": "Received GET request for /",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.490Z",
+    "details": {
+      "method": "GET",
+      "url": "/",
+      "headers": {
+        "host": "localhost:63083",
+        "connection": "keep-alive",
+        "mcp-session-id": "session-1797955751821",
+        "mcp-protocol-version": "2025-11-25",
+        "accept": "text/event-stream",
+        "accept-language": "*",
+        "sec-fetch-mode": "cors",
+        "user-agent": "node",
+        "accept-encoding": "gzip, deflate"
+      },
+      "connectionCount": 1
+    }
+  },
+  {
+    "id": "outgoing-sse-event",
+    "name": "OutgoingSseEvent",
+    "description": "Sent SSE priming event on GET stream (id: event-1, retry: 500ms)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.490Z",
+    "details": {
+      "eventId": "event-1",
+      "retryMs": 500,
+      "eventType": "priming",
+      "raw": "id: event-1\nretry: 500\ndata: \n\n"
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "IncomingRequest",
+    "description": "Received POST request for / (method: tools/list)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.493Z",
+    "details": {
+      "method": "POST",
+      "url": "/",
+      "jsonrpcMethod": "tools/list",
+      "jsonrpcId": 1
+    }
+  },
+  {
+    "id": "outgoing-response",
+    "name": "OutgoingResponse",
+    "description": "Sent tools/list response",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.493Z",
+    "details": {
+      "jsonrpcId": 1,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "tools": [
+            {
+              "name": "test_reconnection",
+              "description": "A tool that triggers SSE stream closure to test client reconnection behavior",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": []
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "incoming-request",
+    "name": "IncomingRequest",
+    "description": "Received POST request for / (method: tools/call)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.504Z",
+    "details": {
+      "method": "POST",
+      "url": "/",
+      "jsonrpcMethod": "tools/call",
+      "jsonrpcId": 2
+    }
+  },
+  {
+    "id": "outgoing-sse-event",
+    "name": "OutgoingSseEvent",
+    "description": "Sent SSE priming event for tools/call (id: event-2, retry: 500ms)",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.504Z",
+    "details": {
+      "eventId": "event-2",
+      "retryMs": 500,
+      "eventType": "priming",
+      "raw": "id: event-2\nretry: 500\ndata: \n\n"
+    }
+  },
+  {
+    "id": "outgoing-stream-close",
+    "name": "OutgoingStreamClose",
+    "description": "Closed tools/call SSE stream to trigger client reconnection",
+    "status": "INFO",
+    "timestamp": "2026-12-22T16:09:12.557Z",
+    "details": {
+      "retryMs": 500,
+      "pendingToolCallId": 2
+    }
+  },
+  {
+    "id": "client-sse-graceful-reconnect",
+    "name": "ClientGracefulReconnect",
+    "description": "Client reconnects via GET after SSE stream is closed gracefully",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T16:09:41.894Z",
+    "specReferences": [
+      {
+        "id": "SEP-1699",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1699"
+      }
+    ],
+    "details": {
+      "getConnectionCount": 1
+    }
+  },
+  {
+    "id": "client-sse-retry-timing",
+    "name": "ClientRespectsRetryField",
+    "description": "Client MUST respect the retry field, waiting the given number of milliseconds before attempting to reconnect",
+    "status": "FAILURE",
+    "timestamp": "2026-12-22T16:09:41.894Z",
+    "errorMessage": "Client reconnected too early (-67ms instead of 500ms). Client MUST respect the retry field and wait the specified time.",
+    "specReferences": [
+      {
+        "id": "SEP-1699",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1699"
+      }
+    ],
+    "details": {
+      "expectedRetryMs": 500,
+      "actualDelayMs": -67,
+      "minAcceptableMs": 450,
+      "earlyToleranceMs": 50,
+      "getConnectionCount": 1
+    }
+  },
+  {
+    "id": "client-sse-last-event-id",
+    "name": "ClientSendsLastEventId",
+    "description": "Client SHOULD send Last-Event-ID header on reconnection for resumability",
+    "status": "WARNING",
+    "timestamp": "2026-12-22T16:09:41.894Z",
+    "specReferences": [
+      {
+        "id": "SEP-1699",
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1699"
+      }
+    ],
+    "details": {
+      "hasLastEventId": false,
+      "lastEventIds": [],
+      "getConnectionCount": 1
+    },
+    "errorMessage": "Client did not send Last-Event-ID header on reconnection. This is a SHOULD requirement for resumability."
+  }
+]

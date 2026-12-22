@@ -1,0 +1,78 @@
+[
+  {
+    "id": "sep-2322-client-request-state-echoed",
+    "name": "MRTRClientRequestStateEchoed",
+    "description": "Client MUST echo back the exact value of requestState when retrying",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T15:44:15.029Z",
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ],
+    "details": {
+      "requestStateSent": "{\"nonce\":\"66605227-66d1-433d-9a29-bf1001e4ea67\",\"originalId\":1}",
+      "requestStateReceived": "{\"nonce\":\"66605227-66d1-433d-9a29-bf1001e4ea67\",\"originalId\":1}",
+      "originalId": 1
+    }
+  },
+  {
+    "id": "sep-2322-client-jsonrpc-id-different",
+    "name": "MRTRClientJsonRpcIdDifferent",
+    "description": "The JSON-RPC id MUST be different between the initial request and the retry",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T15:44:15.029Z",
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ],
+    "details": {
+      "originalId": 1,
+      "retryId": 2
+    }
+  },
+  {
+    "id": "sep-2322-client-no-state-omitted",
+    "name": "MRTRClientNoStateOmitted",
+    "description": "If InputRequiredResult does not contain requestState, client MUST NOT include one in the retry",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T15:44:15.047Z",
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ],
+    "details": {}
+  },
+  {
+    "id": "sep-2322-client-parallel-isolation",
+    "name": "MRTRClientParallelIsolation",
+    "description": "inputRequests and requestState MUST NOT be used for any other request the client may be sending",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T15:44:15.059Z",
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ],
+    "details": {}
+  },
+  {
+    "id": "sep-2322-default-result-type-complete",
+    "name": "DefaultResultTypeComplete",
+    "description": "Client MUST assume resultType \"complete\" when not specified",
+    "status": "SUCCESS",
+    "timestamp": "2026-12-22T15:44:15.070Z",
+    "specReferences": [
+      {
+        "id": "SEP-2322-MRTR",
+        "url": "https://modelcontextprotocol.io/specification/draft/basic/utilities/mrtr"
+      }
+    ]
+  }
+]
