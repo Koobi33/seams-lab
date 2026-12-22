@@ -142,7 +142,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // elicit2: rmcp's Auto lifecycle (server/discover, legacy fallback), so 2026-07-28 MRTR is exercised where offered.
     // logging / completion: Auto lifecycle too, so both eras are covered.
     let auto = std::env::var("SEAMS_LOGGING").is_ok() || std::env::var("SEAMS_COMPLETE").is_ok();
-    let auto = lab.1 || lab.2.is_some() || lab.3 || auto;
+    // conformance: the runner targets 2026-07-28 (SEAMS_PROTOCOL_VERSION); legacy initialize alone would not reach it.
+    let auto = lab.1 || lab.2.is_some() || lab.3 || auto || std::env::var("SEAMS_PROTOCOL_VERSION").is_ok_and(|v| v == "2026-07-28");
     macro_rules! connect {
         ($t:expr) => {
             if auto { lab.serve_with_lifecycle($t, ClientLifecycleMode::Auto { preferred_versions: vec![ProtocolVersion::V_2026_07_28], legacy_version: None }).await? } else { lab.serve($t).await? }
