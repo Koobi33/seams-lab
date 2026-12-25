@@ -1,0 +1,12 @@
+[package]
+name = "rmcp-lone-surrogate"
+version = "0.1.0"
+edition = "2024"
+default-run = "rmcp-lone-surrogate"
+
+[workspace]
+
+[dependencies]
+rmcp = { version = "=3.17.0", features = ["client", "server", "macros", "transport-io", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
