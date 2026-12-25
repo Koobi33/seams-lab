@@ -1,0 +1,10 @@
+[package]
+name = "rmcp-sse-ignored-lines"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+rmcp = { version = "=3.17.0", features = ["client", "transport-streamable-http-client-reqwest"] }
+tokio = { version = "1", features = ["full"] }
