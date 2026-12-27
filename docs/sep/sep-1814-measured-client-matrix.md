@@ -1,6 +1,6 @@
 # SEP-1814 (revision 2): Measured client compatibility matrix
 
-> Draft for discussion, 2026-12-26. It has no sponsor and has not been submitted as a SEP. Detailed rules, run notes and client lists are in the [full draft](sep-1814-full-draft.md).
+> Draft for discussion, 2026-12-26. It has no sponsor and has not been submitted as a SEP.
 
 - **Type**: Process
 - **Author**: Dmitrii Suchkov (@Koobi33)
@@ -50,7 +50,7 @@ The hosted server could also cover clients that can't be scripted, such as deskt
 
 ## Specification
 
-These are the principles. The full draft has a proposed version of each rule, and the details should be settled with the sponsoring group.
+These are the principles. The details should be settled with the sponsoring group. An [earlier revision](https://github.com/Koobi33/seams-lab/blob/a6f2ef2/docs/sep/sep-1814-measured-client-matrix.md) has a proposed version of each rule.
 
 1. **Checks come from the conformance suite.** MUST gives a failure and SHOULD gives a warning. Behavior the spec doesn't cover is shown as an observation, never as a failure. New checks go through the conformance repository.
 2. **Every cell can be reproduced.** It records the client version, the SDK underneath, the spec revision, the harness version and the date, and links to the log.
