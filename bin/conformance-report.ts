@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Field names and status words follow the cell record of the SEP-1814 draft (docs/sep/sep-1814-measured-client-matrix.md).
+// Field names and status words follow the cell record of the SEP-1814 draft (docs/sep/sep-1814-full-draft.md).
 // status is what the table shows; measured is what the harness recorded (they differ only for NOT_SUPPORTED).
 export type Cell = {
   client: string; clientVersion: string; protocolVersion: string; scenario: string; negotiation: 'default' | 'pinned';
