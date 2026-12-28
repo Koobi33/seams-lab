@@ -7,4 +7,6 @@ npm install
 node repro.mjs
 ```
 
+For a 60-turn chat the script prints when the history was compacted, how many questions each compact request carried, how long the last model request was and how many questions are still stored.
+
 No API key is needed: the model and `responses.compact` are stubs. To see the behavior before the change, `npm install @openai/agents@0.18.0` and run it again.
