@@ -21,9 +21,6 @@ day 31
 day 31, once more
     sent: previous_response_id=resp_1, 1 input item(s)
     400 previous_response_not_found
-day 31, without 'auto'
-    sent: previous_response_id=None, 3 input item(s)
-    Hi, Maria!
 ```
 
 `repro_websocket.py` does the same with `openai_transport='websocket'`, which turns `'auto'` on by itself.
@@ -38,4 +35,6 @@ day 31
 
 No API key needed. A local stand-in answers like the Responses API, and clearing its storage plays the 30 days. Same result on 2.85.0 and on `main` at c407c2855.
 
-Until it is fixed: leave the setting out for old conversations, or pass `openai_previous_response_id=None` with the WebSocket transport. For the image, set `openai_store=False`.
+The 30 days come from OpenAI's docs and weren't tested on the live API.
+
+Until it is fixed: for old conversations, set `openai_send_reasoning_ids=False` and leave `openai_previous_response_id` out (with the WebSocket transport, pass `None`). The request then carries the whole history without references to stored items. The model no longer sees that it generated the image.

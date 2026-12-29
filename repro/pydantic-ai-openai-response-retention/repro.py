@@ -36,16 +36,14 @@ def responses_api(request: httpx2.Request) -> httpx2.Response:
 
 http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(responses_api))
 provider = OpenAIProvider(openai_client=AsyncOpenAI(api_key='test', http_client=http_client))
-agent = Agent(OpenAIResponsesModel('gpt-5.6', provider=provider))
+settings = OpenAIResponsesModelSettings(openai_previous_response_id='auto')
+agent = Agent(OpenAIResponsesModel('gpt-5.6', provider=provider), model_settings=settings)
 
 
-async def run(title, history, previous_response_id='auto'):
+async def run(title, history):
     print(title)
-    settings = OpenAIResponsesModelSettings()
-    if previous_response_id:
-        settings['openai_previous_response_id'] = previous_response_id
     try:
-        result = await agent.run('Hello', message_history=history, model_settings=settings)
+        result = await agent.run('Hello', message_history=history)
     except ModelHTTPError as error:
         print(f'    {error.status_code} {error.body["code"]}')
     else:
@@ -62,7 +60,6 @@ async def main():
     history = [replace(m, timestamp=m.timestamp - age) if isinstance(m, ModelResponse) else m for m in history]
     await run('day 31', history)
     await run('day 31, once more', history)
-    await run("day 31, without 'auto'", history, previous_response_id=None)
 
 
 asyncio.run(main())
