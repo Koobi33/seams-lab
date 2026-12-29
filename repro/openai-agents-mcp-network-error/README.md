@@ -12,3 +12,13 @@ PYTHON=python node repro.mjs
 ```
 
 No API key is needed, there is no model involved.
+
+## Calls that are still running fail too
+
+`drop.py`: five concurrent calls share one `MCPServerStreamableHttp` and the connection of one of them drops before its reply. With `openai-agents` 0.30.0 and mcp 2.4.1 all five fail, and so does a later call. With `--keep`, which passes `keep_open_on_network_error=True` to mcp, only the dropped call fails.
+
+```
+pip install openai-agents "mcp>=2.4,<3"
+python drop.py
+python drop.py --keep
+```

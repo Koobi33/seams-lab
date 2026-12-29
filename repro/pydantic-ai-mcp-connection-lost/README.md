@@ -32,3 +32,13 @@ re-entered       ToolReturnPart: pid 95361
 ```
 
 Tested with fastmcp-slim 4.2.11 and mcp 2.4.1 on Python 3.13, same result on main at e7fee2aed.
+
+## Runs that are still going fail too
+
+`drop.py`: five concurrent runs share one entered agent and the MCP connection of one of them drops before its reply. With `pydantic-ai-slim` 2.85.0, fastmcp-slim 4.2.11 and mcp 2.4.1 the tool call fails in all five runs, and a later run raises the stored error. With `--keep`, which passes `keep_open_on_network_error=True` to mcp, only the dropped call fails.
+
+```
+pip install "pydantic-ai-slim[mcp]" "mcp>=2.4,<3"
+python drop.py
+python drop.py --keep
+```
