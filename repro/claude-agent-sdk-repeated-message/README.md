@@ -1,6 +1,6 @@
 # Claude Agent SDK: a message delivered twice under the same uuid leaves query() hanging
 
-A worker takes a message from a queue, answers it with the Claude Agent SDK and dies before it acknowledges the message. The queue delivers it again. The app gives the SDK the same `uuid` for it, so Claude Code sees that the session has already answered this message and skips it. `query()` never returns when the app has a tool of its own, a hook or a permission callback.
+A worker takes a message from a queue, answers it with the Claude Agent SDK and dies before it acknowledges the message. The queue delivers it again. The app gives the SDK the same `uuid` for it, so Claude Code sees that the session already has this message and skips it. `query()` never returns when the app has a tool of its own, a hook or a permission callback.
 
 ```
 pip install claude-agent-sdk==0.2.205
