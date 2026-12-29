@@ -26,3 +26,5 @@ approve, call_model_input_filter: Fine. Deposits taken in this step: 1
 ```
 
 The last line is the workaround: a `call_model_input_filter` that removes `id` from reasoning items.
+
+The API now returns `encrypted_content` on reasoning items by default, and an item that has it can be sent back without the stored copy. Against the OpenAI API, `repro_404.py` therefore applies to session items that were saved without it.
