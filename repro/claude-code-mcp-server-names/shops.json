@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "東京": { "command": "node", "args": ["shop.mjs", "120"] },
+    "大阪": { "command": "node", "args": ["shop.mjs", "340"] }
+  }
+}
