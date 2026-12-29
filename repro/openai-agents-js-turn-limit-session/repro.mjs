@@ -1,28 +1,27 @@
 // A support agent refunds one order per turn and reaches the default limit of 10 turns.
-// What does the Session remember, and what happens when the user writes "Continue"?
+// What does the Session remember, and what happens when the user writes "Continue."?
 import { Agent, MemorySession, run, RunState, setTracingDisabled, tool, Usage } from '@openai/agents';
 import { z } from 'zod';
 setTracingDisabled(true);
 
 const orders = Array.from({ length: 12 }, (_, i) => `order-${i + 1}`);
-const names = (items) => items.map((item) => item.role ?? item.type);
 const count = (items) => {
-  const list = names(items), results = list.filter((name) => name === 'function_call_result').length;
-  return list.length ? `${list.filter((name) => name === 'user').length} user message(s), ${results} refund result(s)` : 'empty';
+  const users = items.filter((item) => item.role === 'user').length, results = items.filter((item) => item.type === 'function_call_result').length;
+  return items.length ? `${users} user message(s), ${results} refund result(s)` : 'empty';
 };
 
 for (const stream of [false, true]) {
   for (const next of ['new message', 'resume error.state', 'resume saved state']) {
     const refunds = [];
-    // The stub model refunds the first order that has no result in its input, one per turn.
+    // The stub model knows only its input. When batch 7 is mentioned there, it refunds the first order that has no result, one per turn.
     const answer = (input) => {
-      const history = typeof input === 'string' ? [{ role: 'user', content: input }] : input;
-      const seen = JSON.stringify(history.filter((item) => item.type === 'function_call_result'));
+      const seen = JSON.stringify(input);
       const order = orders.find((id) => !seen.includes(`"${id} refunded"`));
       const id = `${refunds.length + 1}`;
-      return order
-        ? [{ type: 'function_call', id: `fc_${id}`, callId: `call_${id}`, name: 'refund', arguments: JSON.stringify({ order }), status: 'completed' }]
-        : [{ type: 'message', role: 'assistant', id: `msg_${id}`, status: 'completed', content: [{ type: 'output_text', text: 'All refunded.' }] }];
+      const say = (text) => [{ type: 'message', role: 'assistant', id: `msg_${id}`, status: 'completed', content: [{ type: 'output_text', text }] }];
+      if (!seen.includes('batch 7')) return say('What should I continue?');
+      if (!order) return say('All refunded.');
+      return [{ type: 'function_call', id: `fc_${id}`, callId: `call_${id}`, name: 'refund', arguments: JSON.stringify({ order }), status: 'completed' }];
     };
     const model = {
       async getResponse({ input }) {
@@ -43,6 +42,7 @@ for (const stream of [false, true]) {
     const send = async (input, maxTurns) => {
       const result = await run(agent, input, { session, stream, maxTurns });
       if (stream) await result.completed;
+      console.log(`  Answer: ${result.finalOutput}`);
     };
 
     console.log(`\n${stream ? 'streamed' : 'not streamed'}, then ${next}`);
@@ -61,6 +61,6 @@ for (const stream of [false, true]) {
       console.log(`  ${error.name}: ${error.message}`);
     }
     const twice = refunds.filter((order, i) => refunds.indexOf(order) !== i).length;
-    console.log(`  in the end: refunds sent ${refunds.length}, of them repeated ${twice}; Session: ${count(await session.getItems())}`);
+    console.log(`  In the end: refunds sent ${refunds.length}, of them repeated ${twice}; Session: ${count(await session.getItems())}`);
   }
 }
