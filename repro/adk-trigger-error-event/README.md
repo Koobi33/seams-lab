@@ -14,4 +14,10 @@ python payment.py
 python payment.py --wrapped
 ```
 
+`pubsub/run.sh` sends the messages through real Pub/Sub: two Cloud Run services (2.17.1 and https://github.com/google/adk-python/pull/9043), a push subscription and a dead-letter topic for each. It needs `gcloud` and a billing account, creates its own project and deletes it at the end. In [Cloud Shell](https://shell.cloud.google.com):
+
+```
+git clone --depth 1 https://github.com/Koobi33/seams-lab && bash seams-lab/repro/adk-trigger-error-event/pubsub/run.sh
+```
+
 No API key is needed: the model is a stub.
