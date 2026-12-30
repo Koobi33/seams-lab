@@ -16,3 +16,12 @@ user (gmSOEUcb0ywz): Add a stair carry to order 1042.
 assistant (message-3db3): Order 1042 needs a stair carry. [add_line: approval-responded]
 assistant (message-66f1): Order 1042 needs a stair carry. [add_line: output-available] Added.
 ```
+
+Fixed on `main` by https://github.com/openai/openai-agents-js/pull/3240. The route has to pass the ID of the message it continues:
+
+```js
+const last = messages.at(-1);
+return createAiSdkUiMessageStreamResponse(stream, {
+  messageId: last?.role === 'assistant' ? last.id : undefined,
+});
+```
