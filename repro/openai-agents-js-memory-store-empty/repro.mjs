@@ -1,5 +1,5 @@
 // memory({ store }): the consolidated memory never reaches the store, so the next sandbox starts without it.
-// `node repro.mjs copy` copies the two files to the store by hand after each chat, then the second chat has the memory.
+// `node repro.mjs copy` also copies the files to the store by hand after each chat, then the second chat has the memory.
 // No API key needed: all three models are ScriptedModel. Needs macOS or Linux for UnixLocalSandboxClient.
 import { Runner } from '@openai/agents';
 import { filesystem, InMemoryMemoryStore, Manifest, memory, SandboxAgent, shell } from '@openai/agents/sandbox';
