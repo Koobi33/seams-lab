@@ -7,6 +7,7 @@ uv run --python 3.13 --with langgraph==1.3.6 repro.py
 uv run --python 3.13 --with langgraph==1.3.6 mistyped.py
 uv run --python 3.13 --with langgraph==1.3.6 two_questions.py
 uv run --python 3.13 --with langgraph==1.3.6 stopped.py
+uv run --python 3.13 --with langgraph==1.3.6 retry.py
 uv run --python 3.13 --with langchain==1.7.1 tool.py
 uv run --python 3.13 --with langchain==1.7.1 per_call.py
 npm install @langchain/langgraph@1.8.2 @langchain/core@1.5.7 && node repro.mjs
@@ -59,6 +60,27 @@ cancelled astream(stream_mode="messages")
   TimeoutError
   the node gets True
   {'paid': True}
+```
+
+`retry.py`: what works today and should keep working. The documented retry after an error, `invoke(None, config)`, goes on with the answer that the node already got.
+
+```
+resume by value, durability=async
+  the node gets True
+  the node gets True
+  done: {'paid': True}
+resume by id, durability=async
+  the node gets True
+  the node gets True
+  done: {'paid': True}
+resume by value, durability=exit
+  the node gets True
+  the node gets True
+  done: {'paid': True}
+resume by id, durability=exit
+  the node gets True
+  the node gets True
+  done: {'paid': True}
 ```
 
 Same result on langgraph 1.3.6 and on `main` at 5069018. No API key needed.
