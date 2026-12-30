@@ -1,0 +1,11 @@
+[package]
+name = "rmcp-cache-after-sleep"
+version = "0.1.0"
+edition = "2024"
+default-run = "rmcp-cache-after-sleep"
+
+[workspace]
+
+[dependencies]
+rmcp = { version = "=3.17.1", features = ["client", "server"] }
+tokio = { version = "1", features = ["full"] }
